@@ -1,0 +1,24 @@
+name: 功能建议 (Feature Request)
+description: 为 FFXIVPunch 提出新功能想法或体验改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 需求背景与痛点
+      description: 请描述您希望解决什么场景或痛点。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的实现方案
+      description: 请详细描述您希望的功能表现或界面交互方式。
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充说明（可选）
+      description: 其他参考截图、竞品思路或补充细节。
