@@ -1,7 +1,7 @@
 {
   "name": "ffxiv-punch",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "轻量、零侵入的《最终幻想14》Windows 上班打卡与游戏时长统计工具",
   "type": "module",
   "scripts": {

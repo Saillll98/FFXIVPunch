@@ -220,6 +220,7 @@ async function handleConfirmAvatar(croppedDataUrl: string) {
   try {
     const saved = await api.uploadAvatar(croppedDataUrl);
     store.avatarDataUrl = saved;
+    store.settings = await api.getSettings();
     store.pushToast("头像已更新", "success");
   } catch (err) {
     store.pushToast(`上传头像失败：${String(err)}`, "error");
@@ -231,6 +232,7 @@ function handlePickBackground() {
     try {
       const saved = await api.uploadBackground(dataUrl);
       store.backgroundDataUrl = saved;
+      store.settings = await api.getSettings();
       store.pushToast("背景图片已更新", "success");
     } catch (err) {
       store.pushToast(`上传背景失败：${String(err)}`, "error");
@@ -241,6 +243,7 @@ function handlePickBackground() {
 async function handleClearBackground() {
   await api.clearBackground();
   store.backgroundDataUrl = null;
+  store.settings = await api.getSettings();
   store.pushToast("已恢复默认背景", "info");
 }
 

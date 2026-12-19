@@ -90,6 +90,10 @@ pub fn load_settings(data_dir: &Path) -> AppSettings {
     match serde_json::from_str::<AppSettings>(&content) {
         Ok(mut parsed) => {
             normalize_settings(&mut parsed);
+            let recovered = recover_orphaned_assets(data_dir, &mut parsed);
+            if recovered {
+                let _ = save_settings(data_dir, &parsed);
+            }
             parsed
         }
         Err(_) => {
@@ -135,6 +139,34 @@ pub fn normalize_settings(settings: &mut AppSettings) {
         settings.personalization.background_opacity.clamp(0.05, 1.0);
     settings.personalization.background_blur_px =
         settings.personalization.background_blur_px.min(32);
+}
+
+/// 兼容修复 v0.1.0 已知问题：若配置中路径为 None 但 assets/ 下存在对应图片文件，自动恢复引用
+fn recover_orphaned_assets(data_dir: &Path, settings: &mut AppSettings) -> bool {
+    let mut changed = false;
+    if settings.personalization.avatar_file.is_none() {
+        if let Some(found) = find_existing_asset(data_dir, "avatar") {
+            settings.personalization.avatar_file = Some(found);
+            changed = true;
+        }
+    }
+    if settings.personalization.background_file.is_none() {
+        if let Some(found) = find_existing_asset(data_dir, "background") {
+            settings.personalization.background_file = Some(found);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn find_existing_asset(data_dir: &Path, stem: &str) -> Option<String> {
+    for ext in ["webp", "png", "jpg", "jpeg"] {
+        let rel = format!("assets/{stem}.{ext}");
+        if data_dir.join(&rel).is_file() {
+            return Some(rel);
+        }
+    }
+    None
 }
 
 pub fn is_valid_cutoff_time(value: &str) -> bool {

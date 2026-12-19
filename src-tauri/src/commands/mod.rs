@@ -164,8 +164,14 @@ pub fn update_settings(
     state: State<'_, Arc<AppState>>,
     mut new_settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    config::normalize_settings(&mut new_settings);
     let old_settings = state.current_settings();
+
+    // 头像与背景图路径由专用上传/清除命令管理，防止前端提交其他设置时意外将其覆写为 null
+    new_settings.personalization.avatar_file = old_settings.personalization.avatar_file.clone();
+    new_settings.personalization.background_file =
+        old_settings.personalization.background_file.clone();
+
+    config::normalize_settings(&mut new_settings);
 
     // 同步 Windows 开机自启注册表项
     if new_settings.general.auto_start != old_settings.general.auto_start {
@@ -242,9 +248,16 @@ pub fn get_assets_data(state: State<'_, Arc<AppState>>) -> AssetDataResponse {
 #[tauri::command]
 pub fn upload_avatar(state: State<'_, Arc<AppState>>, data_url: String) -> Result<String, String> {
     let data_dir = state.current_data_dir();
+    let mut settings = state.current_settings();
+    let old_file = settings.personalization.avatar_file.clone();
     let rel_path = io::save_asset_from_data_url(&data_dir, "avatar", &data_url)?;
 
-    let mut settings = state.current_settings();
+    if let Some(old) = old_file {
+        if old != rel_path {
+            let _ = std::fs::remove_file(data_dir.join(old));
+        }
+    }
+
     settings.personalization.avatar_file = Some(rel_path);
     config::save_settings(&data_dir, &settings)?;
     if let Ok(mut guard) = state.settings.write() {
@@ -260,9 +273,16 @@ pub fn upload_background(
     data_url: String,
 ) -> Result<String, String> {
     let data_dir = state.current_data_dir();
+    let mut settings = state.current_settings();
+    let old_file = settings.personalization.background_file.clone();
     let rel_path = io::save_asset_from_data_url(&data_dir, "background", &data_url)?;
 
-    let mut settings = state.current_settings();
+    if let Some(old) = old_file {
+        if old != rel_path {
+            let _ = std::fs::remove_file(data_dir.join(old));
+        }
+    }
+
     settings.personalization.background_file = Some(rel_path);
     config::save_settings(&data_dir, &settings)?;
     if let Ok(mut guard) = state.settings.write() {
@@ -345,6 +365,18 @@ pub fn export_data(
 #[tauri::command]
 pub fn send_test_notification(app: AppHandle) -> Result<(), String> {
     reminder::send_test_notification(&app)
+}
+
+#[tauri::command]
+pub fn open_local_directory(app: AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("目录路径为空".to_string());
+    }
+    app.opener()
+        .open_path(trimmed, None::<&str>)
+        .map_err(|e| format!("打开目录失败: {e}"))
 }
 
 #[derive(Deserialize)]

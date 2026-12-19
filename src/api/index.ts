@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AppRuntimeInfo,
   AppSettings,
@@ -188,7 +188,7 @@ export const api = {
 
   async openLocalDirectory(path: string): Promise<void> {
     if (!isTauriRuntime()) return;
-    await openPath(path);
+    await invoke<void>("open_local_directory", { path });
   },
 
   async listenStatusChanged(cb: (live: LiveStatus) => void): Promise<UnlistenFn> {

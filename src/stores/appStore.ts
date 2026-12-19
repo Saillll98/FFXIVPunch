@@ -25,7 +25,7 @@ export const useAppStore = defineStore("app", () => {
 
   const settings = ref<AppSettings>(createDefaultSettings());
   const runtimeInfo = ref<AppRuntimeInfo>({
-    version: "0.1.0",
+    version: "0.1.1",
     dataDir: "",
     appDir: "",
     repoUrl: "https://github.com/Saillll98/FFXIVPunch",

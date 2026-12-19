@@ -88,6 +88,7 @@ pub fn run() {
             commands::execute_import,
             commands::export_data,
             commands::send_test_notification,
+            commands::open_local_directory,
             commands::check_for_updates,
         ])
         .run(tauri::generate_context!())
