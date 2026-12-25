@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Plus, X, Clock } from "lucide-vue-next";
+import { Plus, X, Clock, Swords } from "lucide-vue-next";
 import { useAppStore } from "@/stores/appStore";
-import type { DailySummary } from "@/types";
+import type { DailySummary, RaidCategory } from "@/types";
 import SessionModal from "@/components/SessionModal.vue";
 import {
   formatDurationShort,
@@ -59,6 +59,23 @@ const selectedDayRecords = computed(() => {
   if (!selectedWorkday.value || !store.monthOverview) return [];
   return store.monthOverview.records.filter((r) => r.workday === selectedWorkday.value);
 });
+
+const showRaidBadges = computed(() => store.settings.data.showRaidInCalendar);
+
+const selectedDayRaidRecords = computed(() => {
+  if (!showRaidBadges.value || !selectedWorkday.value || !store.monthOverview) return [];
+  return store.monthOverview.raidRecords.filter((r) => r.workday === selectedWorkday.value);
+});
+
+function raidCategoryLabel(cat: RaidCategory): string {
+  if (cat === "ULTIMATE") return "绝本";
+  if (cat === "SAVAGE") return "零式";
+  return "其他";
+}
+
+function isDarkHeatCell(ms: number): boolean {
+  return ms / 3_600_000 >= 6;
+}
 
 function heatLevelClass(ms: number): string {
   const hours = ms / 3_600_000;
@@ -130,7 +147,7 @@ function openQuickAdd() {
               </span>
             </div>
 
-            <div class="mt-2">
+            <div class="mt-2 flex items-end justify-between gap-1">
               <div
                 v-if="cell.summary.totalDurationMs > 0"
                 class="font-mono text-xs font-bold leading-tight"
@@ -138,6 +155,21 @@ function openQuickAdd() {
                 {{ formatDurationShort(cell.summary.totalDurationMs) }}
               </div>
               <div v-else class="text-[11px] opacity-40">-</div>
+
+              <!-- 固定队开荒小角标 -->
+              <span
+                v-if="showRaidBadges && cell.summary.raidSessionCount > 0"
+                class="inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[10px] font-semibold leading-none"
+                :class="
+                  isDarkHeatCell(cell.summary.totalDurationMs)
+                    ? 'bg-white/25 text-white'
+                    : 'bg-violet-500/15 text-violet-700 dark:bg-violet-500/25 dark:text-violet-300'
+                "
+                :title="`当日固定队开荒 ${formatDurationShort(cell.summary.raidTotalDurationMs)}（${cell.summary.raidSessionCount}次）`"
+              >
+                <Swords class="h-2.5 w-2.5 shrink-0" />
+                <span>{{ formatDurationShort(cell.summary.raidTotalDurationMs) }}</span>
+              </span>
             </div>
           </button>
         </template>
@@ -195,32 +227,71 @@ function openQuickAdd() {
 
       <div class="flex-1 space-y-2 overflow-y-auto pr-1">
         <div
-          v-if="selectedDayRecords.length === 0"
+          v-if="selectedDayRecords.length === 0 && selectedDayRaidRecords.length === 0"
           class="flex h-32 items-center justify-center text-xs text-slate-400"
         >
           当日暂无打卡记录
         </div>
-        <div
-          v-for="rec in selectedDayRecords"
-          :key="rec.segmentId"
-          class="rounded-xl border border-slate-200/70 bg-white/75 p-2.5 text-xs dark:border-slate-700/60 dark:bg-slate-800/60"
-        >
-          <div class="flex items-center justify-between font-mono font-semibold">
-            <span class="flex items-center gap-1">
-              <Clock class="h-3.5 w-3.5 text-crystal-500" />
-              {{ formatWorkdayClock(rec.startTime, rec.workday, false) }} -
-              {{
-                rec.endTime === null
-                  ? "进行中"
-                  : formatWorkdayClock(rec.endTime, rec.workday, false)
-              }}
-            </span>
-            <span class="text-crystal-600 dark:text-crystal-400">
-              {{ formatDurationShort(rec.durationMs) }}
-            </span>
+
+        <template v-if="selectedDayRecords.length > 0">
+          <div class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            游戏打卡记录
           </div>
-          <p v-if="rec.note" class="mt-1 text-slate-500 dark:text-slate-400">{{ rec.note }}</p>
-        </div>
+          <div
+            v-for="rec in selectedDayRecords"
+            :key="rec.segmentId"
+            class="rounded-xl border border-slate-200/70 bg-white/75 p-2.5 text-xs dark:border-slate-700/60 dark:bg-slate-800/60"
+          >
+            <div class="flex items-center justify-between font-mono font-semibold">
+              <span class="flex items-center gap-1">
+                <Clock class="h-3.5 w-3.5 text-crystal-500" />
+                {{ formatWorkdayClock(rec.startTime, rec.workday, false) }} -
+                {{
+                  rec.endTime === null
+                    ? "进行中"
+                    : formatWorkdayClock(rec.endTime, rec.workday, false)
+                }}
+              </span>
+              <span class="text-crystal-600 dark:text-crystal-400">
+                {{ formatDurationShort(rec.durationMs) }}
+              </span>
+            </div>
+            <p v-if="rec.note" class="mt-1 text-slate-500 dark:text-slate-400">{{ rec.note }}</p>
+          </div>
+        </template>
+
+        <!-- 固定队开荒记录独立区块（受设置项控制） -->
+        <template v-if="selectedDayRaidRecords.length > 0">
+          <div class="mt-3 flex items-center gap-1.5 text-[11px] font-semibold text-violet-600 dark:text-violet-400">
+            <Swords class="h-3.5 w-3.5" />
+            <span>固定队开荒记录（独立统计）</span>
+          </div>
+          <div
+            v-for="raid in selectedDayRaidRecords"
+            :key="raid.sessionId"
+            class="rounded-xl border border-violet-300/60 bg-violet-50/70 p-2.5 text-xs dark:border-violet-700/50 dark:bg-violet-950/35"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="truncate font-semibold text-slate-800 dark:text-slate-100">
+                {{ raid.dutyName }}
+              </span>
+              <span class="shrink-0 font-mono font-bold text-violet-600 dark:text-violet-300">
+                {{ formatDurationShort(raid.durationMs) }}
+              </span>
+            </div>
+            <div class="mt-1 flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span class="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                {{ raidCategoryLabel(raid.dutyCategory) }}
+              </span>
+              <span v-if="raid.entryMode === 'RANGE' && raid.startTime && raid.endTime" class="font-mono">
+                {{ formatWorkdayClock(raid.startTime, raid.workday, false) }} -
+                {{ formatWorkdayClock(raid.endTime, raid.workday, false) }}
+              </span>
+              <span v-else>快捷时长录入</span>
+            </div>
+            <p v-if="raid.note" class="mt-1 text-slate-600 dark:text-slate-300">{{ raid.note }}</p>
+          </div>
+        </template>
       </div>
 
       <button type="button" class="btn-primary mt-3 w-full" @click="openQuickAdd">

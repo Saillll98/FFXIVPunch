@@ -7,6 +7,7 @@ export default {
     records: "打卡记录",
     workhours: "工时记录",
     calendar: "日历",
+    raid: "开荒记录",
     settings: "设置",
   },
   stats: {

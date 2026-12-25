@@ -2,7 +2,10 @@ export type SessionSource = "AUTO" | "MANUAL" | "IMPORT";
 export type SessionStatus = "RUNNING" | "COMPLETED" | "RECOVERED";
 export type MonthlyAvgMode = "active_days" | "all_ended_days";
 export type ThemeMode = "light" | "dark" | "system";
-export type MainTab = "records" | "workhours" | "calendar" | "settings";
+export type MainTab = "records" | "workhours" | "calendar" | "raid" | "settings";
+export type RaidCategory = "ULTIMATE" | "SAVAGE" | "OTHER";
+export type RaidStatus = "PROG" | "CLEARED";
+export type RaidEntryMode = "RANGE" | "DURATION";
 
 export interface PunchSession {
   id: string;
@@ -44,6 +47,8 @@ export interface DailySummary {
   totalDurationMs: number;
   sessionCount: number;
   isEnded: boolean;
+  raidTotalDurationMs: number;
+  raidSessionCount: number;
 }
 
 export interface MonthStats {
@@ -66,6 +71,7 @@ export interface MonthOverview {
   stats: MonthStats;
   records: SplitPunchRecord[];
   dailySummaries: DailySummary[];
+  raidRecords: CalendarRaidRecord[];
 }
 
 export interface LiveStatus {
@@ -95,6 +101,7 @@ export interface GeneralSettings {
 export interface DataSettings {
   dayCutoffTime: string;
   monthlyAvgMode: MonthlyAvgMode;
+  showRaidInCalendar: boolean;
 }
 
 export interface ReminderSettings {
@@ -154,4 +161,56 @@ export interface UpdateCheckResult {
   hasUpdate: boolean;
   releaseUrl: string;
   releaseNotes: string;
+}
+
+export interface RaidDuty {
+  id: string;
+  name: string;
+  category: RaidCategory;
+  status: RaidStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RaidSession {
+  id: string;
+  dutyId: string;
+  entryMode: RaidEntryMode;
+  workday: string;
+  startTime: number | null;
+  endTime: number | null;
+  durationMs: number;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RaidDutyOverviewItem {
+  duty: RaidDuty;
+  totalDurationMs: number;
+  sessionCount: number;
+  avgDurationMs: number;
+  firstWorkday: string | null;
+  lastWorkday: string | null;
+  lastRangeStartTime: number | null;
+  lastRangeEndTime: number | null;
+}
+
+export interface RaidOverview {
+  duties: RaidDutyOverviewItem[];
+  sessions: RaidSession[];
+  availableMonths: string[];
+}
+
+export interface CalendarRaidRecord {
+  sessionId: string;
+  dutyId: string;
+  dutyName: string;
+  dutyCategory: RaidCategory;
+  entryMode: RaidEntryMode;
+  workday: string;
+  startTime: number | null;
+  endTime: number | null;
+  durationMs: number;
+  note: string;
 }

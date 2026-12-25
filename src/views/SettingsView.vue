@@ -108,6 +108,12 @@ async function handleAvgModeChange(mode: MonthlyAvgMode) {
   await store.saveSettings(next);
 }
 
+async function toggleShowRaidInCalendar() {
+  const next = cloneSettings();
+  next.data.showRaidInCalendar = !next.data.showRaidInCalendar;
+  await store.saveSettings(next);
+}
+
 // 导入导出状态
 const importModalOpen = ref(false);
 const importFilePath = ref("");
@@ -138,7 +144,11 @@ async function handleConfirmImport(mode: "merge" | "overwrite") {
       `导入完成：新增 ${res.importedCount} 条，跳过重复 ${res.skippedCount} 条`,
       "success"
     );
-    await Promise.all([store.refreshMonth(), store.refreshLiveStatus()]);
+    await Promise.all([
+      store.refreshMonth(),
+      store.refreshLiveStatus(),
+      store.refreshRaidOverview(),
+    ]);
   } catch (err) {
     store.pushToast(`导入失败：${String(err)}`, "error");
   } finally {
@@ -549,11 +559,39 @@ const navItems: Array<{ key: SettingsSection; label: string; icon: typeof Slider
             </div>
           </div>
 
+          <div class="flex items-center justify-between rounded-xl border border-slate-200/70 p-4 dark:border-slate-700/60">
+            <div>
+              <div class="text-sm font-semibold">在月度日历中显示固定队开荒记录</div>
+              <div class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                开启后，打过固定队的日期格会显示小角标并在右侧抽屉展示当日开荒明细；关闭则完全隐藏
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="store.settings.data.showRaidInCalendar"
+              class="relative h-6 w-11 shrink-0 rounded-full transition"
+              :class="
+                store.settings.data.showRaidInCalendar
+                  ? 'bg-crystal-600'
+                  : 'bg-slate-300 dark:bg-slate-700'
+              "
+              @click="toggleShowRaidInCalendar"
+            >
+              <span
+                class="block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow transition"
+                :class="
+                  store.settings.data.showRaidInCalendar ? 'translate-x-5' : 'translate-x-0.5'
+                "
+              />
+            </button>
+          </div>
+
           <div class="rounded-xl border border-slate-200/70 p-4 dark:border-slate-700/60">
             <div class="mb-3">
               <div class="text-sm font-semibold">数据导入与导出</div>
               <div class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                支持 JSON 全量备份与 CSV 通用表格格式，导入前可预览校验与去重
+                JSON 全量备份同时包含打卡流水与固定队开荒记录（向下兼容旧版备份），另支持 CSV 报表导入导出
               </div>
             </div>
             <div class="flex flex-wrap gap-2.5">

@@ -1,7 +1,10 @@
 use crate::config::{self, db_file_path};
 use crate::core::state_machine::AppState;
 use crate::db::Database;
-use crate::models::{ImportPreview, ImportResult, PunchSession, SessionSource, SessionStatus};
+use crate::models::{
+    ImportPreview, ImportResult, PunchSession, RaidCategory, RaidDuty, RaidEntryMode, RaidSession,
+    RaidStatus, SessionSource, SessionStatus,
+};
 use base64::Engine;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -16,7 +19,36 @@ struct ExportPayload {
     app: String,
     format_version: u32,
     exported_at: String,
+    #[serde(default)]
     sessions: Vec<ExportSessionRow>,
+    #[serde(default)]
+    raid_duties: Vec<ExportRaidDutyRow>,
+    #[serde(default)]
+    raid_sessions: Vec<ExportRaidSessionRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportRaidDutyRow {
+    id: String,
+    name: String,
+    category: String,
+    status: String,
+    created_at: Option<i64>,
+    updated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportRaidSessionRow {
+    id: String,
+    duty_id: String,
+    entry_mode: String,
+    workday: String,
+    start_time: Option<String>,
+    end_time: Option<String>,
+    duration_ms: i64,
+    note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,13 +109,22 @@ fn parse_flexible_timestamp(raw: &str) -> Result<i64, String> {
     Err(format!("无法识别的时间格式: {trimmed}"))
 }
 
-fn parse_import_file(path: &Path) -> Result<(String, Vec<ParsedImportRow>, Vec<String>), String> {
+struct ParsedImportBundle {
+    format: String,
+    sessions: Vec<ParsedImportRow>,
+    raid_duties: Vec<RaidDuty>,
+    raid_sessions: Vec<RaidSession>,
+    errors: Vec<String>,
+}
+
+fn parse_import_file(path: &Path) -> Result<ParsedImportBundle, String> {
     let content = fs::read_to_string(path).map_err(|e| format!("读取导入文件失败: {e}"))?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    let now_ms = Utc::now().timestamp_millis();
 
     if ext == "json"
         || content.trim_start().starts_with('{')
@@ -91,12 +132,14 @@ fn parse_import_file(path: &Path) -> Result<(String, Vec<ParsedImportRow>, Vec<S
     {
         let mut errors = Vec::new();
         let mut rows = Vec::new();
+        let mut raid_duties = Vec::new();
+        let mut raid_sessions = Vec::new();
 
-        let raw_rows: Vec<ExportSessionRow> =
+        let (raw_rows, raw_duties, raw_raid_sessions) =
             if let Ok(payload) = serde_json::from_str::<ExportPayload>(&content) {
-                payload.sessions
+                (payload.sessions, payload.raid_duties, payload.raid_sessions)
             } else if let Ok(list) = serde_json::from_str::<Vec<ExportSessionRow>>(&content) {
-                list
+                (list, Vec::new(), Vec::new())
             } else {
                 return Err("JSON 文件格式不符合 FFXIVPunch 规范".to_string());
             };
@@ -132,7 +175,59 @@ fn parse_import_file(path: &Path) -> Result<(String, Vec<ParsedImportRow>, Vec<S
                 note: item.note.unwrap_or_default(),
             });
         }
-        Ok(("json".to_string(), rows, errors))
+
+        for d in raw_duties {
+            let name = d.name.trim().to_string();
+            if d.id.trim().is_empty() || name.is_empty() {
+                continue;
+            }
+            raid_duties.push(RaidDuty {
+                id: d.id,
+                name,
+                category: RaidCategory::from_db(&d.category),
+                status: RaidStatus::from_db(&d.status),
+                created_at: d.created_at.unwrap_or(now_ms),
+                updated_at: d.updated_at.unwrap_or(now_ms),
+            });
+        }
+
+        for rs in raw_raid_sessions {
+            if rs.id.trim().is_empty()
+                || rs.duty_id.trim().is_empty()
+                || rs.workday.trim().is_empty()
+                || rs.duration_ms <= 0
+            {
+                continue;
+            }
+            let start_time = rs
+                .start_time
+                .as_deref()
+                .and_then(|s| parse_flexible_timestamp(s).ok());
+            let end_time = rs
+                .end_time
+                .as_deref()
+                .and_then(|s| parse_flexible_timestamp(s).ok());
+            raid_sessions.push(RaidSession {
+                id: rs.id,
+                duty_id: rs.duty_id,
+                entry_mode: RaidEntryMode::from_db(&rs.entry_mode),
+                workday: rs.workday,
+                start_time,
+                end_time,
+                duration_ms: rs.duration_ms,
+                note: rs.note.unwrap_or_default(),
+                created_at: now_ms,
+                updated_at: now_ms,
+            });
+        }
+
+        Ok(ParsedImportBundle {
+            format: "json".to_string(),
+            sessions: rows,
+            raid_duties,
+            raid_sessions,
+            errors,
+        })
     } else {
         let mut reader = csv::ReaderBuilder::new()
             .flexible(true)
@@ -180,12 +275,18 @@ fn parse_import_file(path: &Path) -> Result<(String, Vec<ParsedImportRow>, Vec<S
                 note: note_raw.to_string(),
             });
         }
-        Ok(("csv".to_string(), rows, errors))
+        Ok(ParsedImportBundle {
+            format: "csv".to_string(),
+            sessions: rows,
+            raid_duties: Vec::new(),
+            raid_sessions: Vec::new(),
+            errors,
+        })
     }
 }
 
 pub fn preview_import(db: &Database, file_path: &Path) -> Result<ImportPreview, String> {
-    let (format, valid, errors) = parse_import_file(file_path)?;
+    let bundle = parse_import_file(file_path)?;
     let existing = db.list_all_sessions()?;
     let existing_ids: HashSet<String> = existing.iter().map(|s| s.id.clone()).collect();
     let existing_pairs: HashSet<(i64, i64)> = existing
@@ -194,7 +295,7 @@ pub fn preview_import(db: &Database, file_path: &Path) -> Result<ImportPreview, 
         .collect();
 
     let mut duplicate_rows = 0usize;
-    for row in &valid {
+    for row in &bundle.sessions {
         let dup_by_id = row
             .id
             .as_ref()
@@ -206,16 +307,27 @@ pub fn preview_import(db: &Database, file_path: &Path) -> Result<ImportPreview, 
         }
     }
 
-    let valid_rows = valid.len();
-    let invalid_rows = errors.len();
+    let existing_raid_ids: HashSet<String> = db
+        .list_all_raid_sessions()?
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    for rs in &bundle.raid_sessions {
+        if existing_raid_ids.contains(&rs.id) {
+            duplicate_rows += 1;
+        }
+    }
+
+    let valid_rows = bundle.sessions.len() + bundle.raid_sessions.len();
+    let invalid_rows = bundle.errors.len();
     Ok(ImportPreview {
-        format,
+        format: bundle.format,
         total_rows: valid_rows + invalid_rows,
         valid_rows,
         invalid_rows,
         duplicate_rows,
         new_rows: valid_rows.saturating_sub(duplicate_rows),
-        errors: errors.into_iter().take(20).collect(),
+        errors: bundle.errors.into_iter().take(20).collect(),
     })
 }
 
@@ -225,7 +337,7 @@ pub fn execute_import(
     file_path: &Path,
     mode: &str,
 ) -> Result<ImportResult, String> {
-    let (_format, valid, _errors) = parse_import_file(file_path)?;
+    let bundle = parse_import_file(file_path)?;
     let now_ms = Utc::now().timestamp_millis();
     let mut backup_path: Option<String> = None;
 
@@ -237,6 +349,9 @@ pub fn execute_import(
         db.vacuum_into(&backup_file)?;
         backup_path = Some(backup_file.to_string_lossy().to_string());
         db.clear_all_sessions(now_ms)?;
+        if !bundle.raid_duties.is_empty() || !bundle.raid_sessions.is_empty() {
+            db.clear_all_raid_data(now_ms)?;
+        }
     }
 
     let existing = db.list_all_sessions()?;
@@ -249,7 +364,7 @@ pub fn execute_import(
     let mut imported_count = 0usize;
     let mut skipped_count = 0usize;
 
-    for row in valid {
+    for row in bundle.sessions {
         let dup_by_id = row
             .id
             .as_ref()
@@ -278,6 +393,31 @@ pub fn execute_import(
         db.insert_session(&session)?;
         existing_ids.insert(new_id);
         existing_pairs.insert((row.start_time, row.end_time));
+        imported_count += 1;
+    }
+
+    // 导入开荒副本与打本记录（向下兼容 v1 空数组）
+    let mut existing_duty_ids: HashSet<String> =
+        db.list_raid_duties()?.into_iter().map(|d| d.id).collect();
+    for duty in bundle.raid_duties {
+        if !existing_duty_ids.contains(&duty.id) {
+            db.insert_raid_duty(&duty)?;
+            existing_duty_ids.insert(duty.id);
+        }
+    }
+
+    let mut existing_raid_ids: HashSet<String> = db
+        .list_all_raid_sessions()?
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    for rs in bundle.raid_sessions {
+        if existing_raid_ids.contains(&rs.id) || !existing_duty_ids.contains(&rs.duty_id) {
+            skipped_count += 1;
+            continue;
+        }
+        db.insert_raid_session(&rs)?;
+        existing_raid_ids.insert(rs.id);
         imported_count += 1;
     }
 
@@ -345,15 +485,53 @@ pub fn export_data(db: &Database, format: &str, target_path: &Path) -> Result<us
             })
             .collect();
 
+        let raid_duties: Vec<ExportRaidDutyRow> = db
+            .list_raid_duties()?
+            .into_iter()
+            .map(|d| ExportRaidDutyRow {
+                id: d.id,
+                name: d.name,
+                category: d.category.as_str().to_string(),
+                status: d.status.as_str().to_string(),
+                created_at: Some(d.created_at),
+                updated_at: Some(d.updated_at),
+            })
+            .collect();
+
+        let raid_sessions: Vec<ExportRaidSessionRow> = db
+            .list_all_raid_sessions()?
+            .into_iter()
+            .map(|s| ExportRaidSessionRow {
+                id: s.id,
+                duty_id: s.duty_id,
+                entry_mode: s.entry_mode.as_str().to_string(),
+                workday: s.workday,
+                start_time: s
+                    .start_time
+                    .and_then(|t| Local.timestamp_millis_opt(t).single())
+                    .map(|dt| dt.to_rfc3339()),
+                end_time: s
+                    .end_time
+                    .and_then(|t| Local.timestamp_millis_opt(t).single())
+                    .map(|dt| dt.to_rfc3339()),
+                duration_ms: s.duration_ms,
+                note: Some(s.note),
+            })
+            .collect();
+
+        let total_exported = count + raid_sessions.len();
         let payload = ExportPayload {
             app: "FFXIVPunch".to_string(),
-            format_version: 1,
+            format_version: 2,
             exported_at: Local::now().to_rfc3339(),
             sessions: rows,
+            raid_duties,
+            raid_sessions,
         };
         let json =
             serde_json::to_string_pretty(&payload).map_err(|e| format!("序列化 JSON 失败: {e}"))?;
         fs::write(target_path, json).map_err(|e| format!("写入 JSON 导出文件失败: {e}"))?;
+        return Ok(total_exported);
     }
 
     Ok(count)

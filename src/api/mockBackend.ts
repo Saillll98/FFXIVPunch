@@ -2,17 +2,25 @@ import type {
   AppRuntimeInfo,
   AppSettings,
   AssetDataResponse,
+  CalendarRaidRecord,
   ImportPreview,
   ImportResult,
   LiveStatus,
   MonthOverview,
   PunchSession,
+  RaidCategory,
+  RaidDuty,
+  RaidEntryMode,
+  RaidOverview,
+  RaidSession,
+  RaidStatus,
   SessionMutationResult,
   SessionSource,
   UpdateCheckResult,
 } from "@/types";
 import {
   computeMonthOverview,
+  computeRaidOverview,
   computeWorkdayDurationMs,
   parseCutoffMinutes,
   workdayOfTimestamp,
@@ -21,6 +29,8 @@ import {
 const STORAGE_SESSIONS_KEY = "ffxivpunch_mock_sessions_v1";
 const STORAGE_SETTINGS_KEY = "ffxivpunch_mock_settings_v1";
 const STORAGE_ASSETS_KEY = "ffxivpunch_mock_assets_v1";
+const STORAGE_RAID_DUTIES_KEY = "ffxivpunch_mock_raid_duties_v1";
+const STORAGE_RAID_SESSIONS_KEY = "ffxivpunch_mock_raid_sessions_v1";
 
 export function createDefaultSettings(): AppSettings {
   return {
@@ -36,6 +46,7 @@ export function createDefaultSettings(): AppSettings {
     data: {
       dayCutoffTime: "04:00",
       monthlyAvgMode: "active_days",
+      showRaidInCalendar: true,
     },
     reminder: {
       dailyLimitMinutes: 0,
@@ -120,13 +131,137 @@ function saveSessions(sessions: PunchSession[]): void {
 function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
-    if (raw) return { ...createDefaultSettings(), ...(JSON.parse(raw) as AppSettings) };
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AppSettings>;
+      const def = createDefaultSettings();
+      return {
+        ...def,
+        ...parsed,
+        general: { ...def.general, ...(parsed.general ?? {}) },
+        data: { ...def.data, ...(parsed.data ?? {}) },
+        reminder: { ...def.reminder, ...(parsed.reminder ?? {}) },
+        personalization: { ...def.personalization, ...(parsed.personalization ?? {}) },
+      };
+    }
   } catch {
     // ignore
   }
   const def = createDefaultSettings();
   saveSettings(def);
   return def;
+}
+
+function seedDemoRaidData(): { duties: RaidDuty[]; sessions: RaidSession[] } {
+  const now = Date.now();
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = d.getMonth() + 1;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const wd = (dayOffset: number) => {
+    const dt = new Date(y, m - 1, Math.max(1, d.getDate() - dayOffset));
+    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+  };
+
+  const duties: RaidDuty[] = [
+    {
+      id: "demo-duty-1",
+      name: "光暗未来绝境战（绝伊甸）",
+      category: "ULTIMATE",
+      status: "PROG",
+      createdAt: now - 86400_000 * 14,
+      updatedAt: now - 86400_000,
+    },
+    {
+      id: "demo-duty-2",
+      name: "阿卡狄亚零式 M1S~M4S",
+      category: "SAVAGE",
+      status: "CLEARED",
+      createdAt: now - 86400_000 * 40,
+      updatedAt: now - 86400_000 * 10,
+    },
+  ];
+
+  const sessions: RaidSession[] = [
+    {
+      id: "demo-rs-1",
+      dutyId: "demo-duty-1",
+      entryMode: "RANGE",
+      workday: wd(1),
+      startTime: new Date(y, m - 1, Math.max(1, d.getDate() - 1), 20, 30, 0).getTime(),
+      endTime: new Date(y, m - 1, Math.max(1, d.getDate() - 1), 22, 45, 0).getTime(),
+      durationMs: 135 * 60_000,
+      note: "P4 渡劫稳定见狂暴",
+      createdAt: now - 86400_000,
+      updatedAt: now - 86400_000,
+    },
+    {
+      id: "demo-rs-2",
+      dutyId: "demo-duty-1",
+      entryMode: "DURATION",
+      workday: wd(3),
+      startTime: null,
+      endTime: null,
+      durationMs: 120 * 60_000,
+      note: "1CD 复健 P3 机制",
+      createdAt: now - 86400_000 * 3,
+      updatedAt: now - 86400_000 * 3,
+    },
+    {
+      id: "demo-rs-3",
+      dutyId: "demo-duty-2",
+      entryMode: "DURATION",
+      workday: wd(6),
+      startTime: null,
+      endTime: null,
+      durationMs: 180 * 60_000,
+      note: "清 CD + 帮亲友渡劫",
+      createdAt: now - 86400_000 * 6,
+      updatedAt: now - 86400_000 * 6,
+    },
+  ];
+  return { duties, sessions };
+}
+
+function loadRaidDuties(): RaidDuty[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_RAID_DUTIES_KEY);
+    if (raw) return JSON.parse(raw) as RaidDuty[];
+  } catch {
+    // ignore
+  }
+  const seeded = seedDemoRaidData();
+  saveRaidDuties(seeded.duties);
+  saveRaidSessions(seeded.sessions);
+  return seeded.duties;
+}
+
+function saveRaidDuties(duties: RaidDuty[]): void {
+  try {
+    localStorage.setItem(STORAGE_RAID_DUTIES_KEY, JSON.stringify(duties));
+  } catch {
+    // ignore
+  }
+}
+
+function loadRaidSessions(): RaidSession[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_RAID_SESSIONS_KEY);
+    if (raw) return JSON.parse(raw) as RaidSession[];
+  } catch {
+    // ignore
+  }
+  const seeded = seedDemoRaidData();
+  saveRaidDuties(seeded.duties);
+  saveRaidSessions(seeded.sessions);
+  return seeded.sessions;
+}
+
+function saveRaidSessions(sessions: RaidSession[]): void {
+  try {
+    localStorage.setItem(STORAGE_RAID_SESSIONS_KEY, JSON.stringify(sessions));
+  } catch {
+    // ignore
+  }
 }
 
 function saveSettings(settings: AppSettings): void {
@@ -168,13 +303,34 @@ export const mockBackend = {
   async getMonthOverview(year: number, month: number): Promise<MonthOverview> {
     const settings = loadSettings();
     const sessions = loadSessions();
+    const dutiesMap = new Map(loadRaidDuties().map((d) => [d.id, d]));
+    const raidRecords: CalendarRaidRecord[] = loadRaidSessions()
+      .map((rs) => {
+        const duty = dutiesMap.get(rs.dutyId);
+        if (!duty) return null;
+        return {
+          sessionId: rs.id,
+          dutyId: duty.id,
+          dutyName: duty.name,
+          dutyCategory: duty.category,
+          entryMode: rs.entryMode,
+          workday: rs.workday,
+          startTime: rs.startTime,
+          endTime: rs.endTime,
+          durationMs: rs.durationMs,
+          note: rs.note,
+        };
+      })
+      .filter((x): x is CalendarRaidRecord => x !== null);
+
     return computeMonthOverview(
       sessions,
       year,
       month,
       settings.data.dayCutoffTime,
       settings.data.monthlyAvgMode,
-      Date.now()
+      Date.now(),
+      raidRecords
     );
   },
 
@@ -268,7 +424,7 @@ export const mockBackend = {
 
   async getRuntimeInfo(): Promise<AppRuntimeInfo> {
     return {
-      version: "0.1.1",
+      version: "0.2.0",
       dataDir: mockDataDir,
       appDir: "C:\\Program Files\\FFXIVPunch",
       repoUrl: "https://github.com/Saillll98/FFXIVPunch",
@@ -463,11 +619,153 @@ export const mockBackend = {
 
   async checkForUpdates(): Promise<UpdateCheckResult> {
     return {
-      currentVersion: "0.1.1",
-      latestVersion: "0.1.1",
+      currentVersion: "0.2.0",
+      latestVersion: "0.2.0",
       hasUpdate: false,
       releaseUrl: "https://github.com/Saillll98/FFXIVPunch/releases",
       releaseNotes: "当前已是最新版本（浏览器预览模式）。",
     };
+  },
+
+  async getRaidOverview(): Promise<RaidOverview> {
+    const duties = loadRaidDuties();
+    const validDutyIds = new Set(duties.map((d) => d.id));
+    const sessions = loadRaidSessions().filter((s) => validDutyIds.has(s.dutyId));
+    return computeRaidOverview(duties, sessions);
+  },
+
+  async createRaidDuty(
+    name: string,
+    category: RaidCategory,
+    status: RaidStatus
+  ): Promise<RaidDuty> {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("副本名称不能为空");
+    const now = Date.now();
+    const duty: RaidDuty = {
+      id: `duty-${now}-${Math.random().toString(36).slice(2, 7)}`,
+      name: trimmed.slice(0, 48),
+      category,
+      status,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const list = loadRaidDuties();
+    list.push(duty);
+    saveRaidDuties(list);
+    return duty;
+  },
+
+  async updateRaidDuty(
+    id: string,
+    name: string,
+    category: RaidCategory,
+    status: RaidStatus
+  ): Promise<RaidDuty> {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("副本名称不能为空");
+    const list = loadRaidDuties();
+    const target = list.find((d) => d.id === id);
+    if (!target) throw new Error("未找到要更新的副本");
+    target.name = trimmed.slice(0, 48);
+    target.category = category;
+    target.status = status;
+    target.updatedAt = Date.now();
+    saveRaidDuties(list);
+    return target;
+  },
+
+  async deleteRaidDuty(id: string): Promise<void> {
+    saveRaidDuties(loadRaidDuties().filter((d) => d.id !== id));
+    saveRaidSessions(loadRaidSessions().filter((s) => s.dutyId !== id));
+  },
+
+  async createRaidSession(params: {
+    dutyId: string;
+    entryMode: RaidEntryMode;
+    workday: string;
+    startTime: number | null;
+    endTime: number | null;
+    durationMs: number;
+    note: string;
+  }): Promise<RaidSession> {
+    const settings = loadSettings();
+    let workday = params.workday;
+    let durationMs = params.durationMs;
+    if (params.entryMode === "RANGE") {
+      if (params.startTime === null || params.endTime === null || params.endTime <= params.startTime) {
+        throw new Error("结束时间必须晚于开始时间");
+      }
+      durationMs = params.endTime - params.startTime;
+      workday = workdayOfTimestamp(
+        params.startTime,
+        parseCutoffMinutes(settings.data.dayCutoffTime)
+      );
+    } else if (durationMs <= 0) {
+      throw new Error("打本时长必须大于 0");
+    }
+
+    const now = Date.now();
+    const created: RaidSession = {
+      id: `rs-${now}-${Math.random().toString(36).slice(2, 7)}`,
+      dutyId: params.dutyId,
+      entryMode: params.entryMode,
+      workday,
+      startTime: params.entryMode === "RANGE" ? params.startTime : null,
+      endTime: params.entryMode === "RANGE" ? params.endTime : null,
+      durationMs,
+      note: params.note.trim().slice(0, 120),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const list = loadRaidSessions();
+    list.push(created);
+    saveRaidSessions(list);
+    return created;
+  },
+
+  async updateRaidSession(params: {
+    id: string;
+    dutyId: string;
+    entryMode: RaidEntryMode;
+    workday: string;
+    startTime: number | null;
+    endTime: number | null;
+    durationMs: number;
+    note: string;
+  }): Promise<RaidSession> {
+    const settings = loadSettings();
+    let workday = params.workday;
+    let durationMs = params.durationMs;
+    if (params.entryMode === "RANGE") {
+      if (params.startTime === null || params.endTime === null || params.endTime <= params.startTime) {
+        throw new Error("结束时间必须晚于开始时间");
+      }
+      durationMs = params.endTime - params.startTime;
+      workday = workdayOfTimestamp(
+        params.startTime,
+        parseCutoffMinutes(settings.data.dayCutoffTime)
+      );
+    } else if (durationMs <= 0) {
+      throw new Error("打本时长必须大于 0");
+    }
+
+    const list = loadRaidSessions();
+    const target = list.find((s) => s.id === params.id);
+    if (!target) throw new Error("未找到要更新的开荒记录");
+    target.dutyId = params.dutyId;
+    target.entryMode = params.entryMode;
+    target.workday = workday;
+    target.startTime = params.entryMode === "RANGE" ? params.startTime : null;
+    target.endTime = params.entryMode === "RANGE" ? params.endTime : null;
+    target.durationMs = durationMs;
+    target.note = params.note.trim().slice(0, 120);
+    target.updatedAt = Date.now();
+    saveRaidSessions(list);
+    return target;
+  },
+
+  async deleteRaidSession(id: string): Promise<void> {
+    saveRaidSessions(loadRaidSessions().filter((s) => s.id !== id));
   },
 };

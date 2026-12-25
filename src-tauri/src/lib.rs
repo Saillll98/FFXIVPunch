@@ -90,6 +90,13 @@ pub fn run() {
             commands::send_test_notification,
             commands::open_local_directory,
             commands::check_for_updates,
+            commands::get_raid_overview,
+            commands::create_raid_duty,
+            commands::update_raid_duty,
+            commands::delete_raid_duty,
+            commands::create_raid_session,
+            commands::update_raid_session,
+            commands::delete_raid_session,
         ])
         .run(tauri::generate_context!())
         .expect("运行 FFXIVPunch Tauri 应用时出错");

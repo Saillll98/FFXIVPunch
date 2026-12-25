@@ -8,6 +8,7 @@ import type {
   LiveStatus,
   MainTab,
   MonthOverview,
+  RaidOverview,
   ThemeMode,
 } from "@/types";
 
@@ -25,7 +26,7 @@ export const useAppStore = defineStore("app", () => {
 
   const settings = ref<AppSettings>(createDefaultSettings());
   const runtimeInfo = ref<AppRuntimeInfo>({
-    version: "0.1.1",
+    version: "0.2.0",
     dataDir: "",
     appDir: "",
     repoUrl: "https://github.com/Saillll98/FFXIVPunch",
@@ -36,6 +37,11 @@ export const useAppStore = defineStore("app", () => {
   const avatarDataUrl = ref<string | null>(null);
   const backgroundDataUrl = ref<string | null>(null);
   const monthOverview = ref<MonthOverview | null>(null);
+  const raidOverview = ref<RaidOverview>({
+    duties: [],
+    sessions: [],
+    availableMonths: [],
+  });
   const liveStatus = ref<LiveStatus>({
     isOnline: false,
     activeSessionId: null,
@@ -100,6 +106,14 @@ export const useAppStore = defineStore("app", () => {
     }
   }
 
+  async function refreshRaidOverview(): Promise<void> {
+    try {
+      raidOverview.value = await api.getRaidOverview();
+    } catch (err) {
+      pushToast(`加载开荒记录失败：${String(err)}`, "error");
+    }
+  }
+
   async function initialize(): Promise<void> {
     const [loadedSettings, info, assets, live] = await Promise.all([
       api.getSettings(),
@@ -124,7 +138,7 @@ export const useAppStore = defineStore("app", () => {
     }
 
     applyTheme(settings.value.personalization.themeMode);
-    await refreshMonth();
+    await Promise.all([refreshMonth(), refreshRaidOverview()]);
 
     // 监听系统浅深色变化
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
@@ -203,6 +217,7 @@ export const useAppStore = defineStore("app", () => {
     avatarDataUrl,
     backgroundDataUrl,
     monthOverview,
+    raidOverview,
     liveStatus,
     nowTickMs,
     loadingMonth,
@@ -214,6 +229,7 @@ export const useAppStore = defineStore("app", () => {
     initialize,
     refreshMonth,
     refreshLiveStatus,
+    refreshRaidOverview,
     changeMonth,
     jumpToMonth,
     jumpToCurrentMonth,

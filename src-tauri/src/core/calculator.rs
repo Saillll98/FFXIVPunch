@@ -1,9 +1,10 @@
 use crate::models::{
-    DailySummary, MonthOverview, MonthStats, MonthlyAvgMode, PunchSession, SessionStatus,
-    SplitPunchRecord,
+    CalendarRaidRecord, DailySummary, MonthOverview, MonthStats, MonthlyAvgMode, PunchSession,
+    RaidDuty, RaidDutyOverviewItem, RaidEntryMode, RaidOverview, RaidSession, RaidStatus,
+    SessionStatus, SplitPunchRecord,
 };
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// 解析 "HH:MM" 格式的分界时间为距离 00:00 的分钟数（默认 240 即 04:00）
 pub fn parse_cutoff_minutes(cutoff_time: &str) -> i64 {
@@ -206,8 +207,10 @@ pub fn compute_workday_duration_ms(
 }
 
 /// 计算指定逻辑月的完整统计视图（供打卡记录、工时记录、日历与顶部汇总共用）
+/// 注意：raid_records 仅用于日历角标与详情抽屉展示，绝不计入游戏总登录工时与月度统计指标。
 pub fn compute_month_overview(
     sessions: &[PunchSession],
+    raid_records: &[CalendarRaidRecord],
     year: i32,
     month: u32,
     cutoff_time: &str,
@@ -217,6 +220,14 @@ pub fn compute_month_overview(
     let cutoff_minutes = parse_cutoff_minutes(cutoff_time);
     let current_wd = workday_of_timestamp(now_ms, cutoff_minutes);
     let total_days = days_in_month(year, month);
+
+    // 按逻辑日聚合当月固定队开荒时长与次数（仅用于日历角标展示）
+    let mut raid_by_day: HashMap<&str, (i64, u32)> = HashMap::new();
+    for rec in raid_records {
+        let entry = raid_by_day.entry(rec.workday.as_str()).or_insert((0, 0));
+        entry.0 += rec.duration_ms.max(0);
+        entry.1 += 1;
+    }
 
     // 1. 拆分所有相关会话，筛选归属目标逻辑月的记录
     let mut month_records: Vec<SplitPunchRecord> = Vec::new();
@@ -306,6 +317,8 @@ pub fn compute_month_overview(
                 }
             }
 
+            let (raid_ms, raid_cnt) = raid_by_day.get(wd_str.as_str()).copied().unwrap_or((0, 0));
+
             daily_summaries.push(DailySummary {
                 workday: wd_str,
                 earliest_login: earliest.map(|(t, _)| t),
@@ -315,8 +328,11 @@ pub fn compute_month_overview(
                 total_duration_ms: day_duration,
                 session_count: segments.len() as u32,
                 is_ended,
+                raid_total_duration_ms: raid_ms,
+                raid_session_count: raid_cnt,
             });
         } else {
+            let (raid_ms, raid_cnt) = raid_by_day.get(wd_str.as_str()).copied().unwrap_or((0, 0));
             daily_summaries.push(DailySummary {
                 workday: wd_str,
                 earliest_login: None,
@@ -326,6 +342,8 @@ pub fn compute_month_overview(
                 total_duration_ms: 0,
                 session_count: 0,
                 is_ended,
+                raid_total_duration_ms: raid_ms,
+                raid_session_count: raid_cnt,
             });
         }
     }
@@ -359,6 +377,92 @@ pub fn compute_month_overview(
         },
         records: month_records,
         daily_summaries,
+        raid_records: raid_records.to_vec(),
+    }
+}
+
+/// 聚合开荒记录总览（供「开荒记录」页面左侧副本列表、概览及右侧按月筛选使用）
+pub fn compute_raid_overview(duties: Vec<RaidDuty>, sessions: Vec<RaidSession>) -> RaidOverview {
+    let mut sessions_by_duty: HashMap<String, Vec<&RaidSession>> = HashMap::new();
+    let mut months_set: BTreeSet<String> = BTreeSet::new();
+
+    for s in &sessions {
+        sessions_by_duty
+            .entry(s.duty_id.clone())
+            .or_default()
+            .push(s);
+        if s.workday.len() >= 7 {
+            months_set.insert(s.workday[..7].to_string());
+        }
+    }
+
+    let mut duty_items: Vec<RaidDutyOverviewItem> = duties
+        .into_iter()
+        .map(|duty| {
+            let list = sessions_by_duty
+                .get(&duty.id)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            let total_duration_ms: i64 = list.iter().map(|s| s.duration_ms.max(0)).sum();
+            let session_count = list.len() as u32;
+            let avg_duration_ms = if session_count > 0 {
+                total_duration_ms / (session_count as i64)
+            } else {
+                0
+            };
+
+            let first_workday = list
+                .iter()
+                .map(|s| s.workday.as_str())
+                .min()
+                .map(String::from);
+            let last_workday = list
+                .iter()
+                .map(|s| s.workday.as_str())
+                .max()
+                .map(String::from);
+
+            // 找到该副本最近一次使用起止时间模式的记录，用于下次弹窗记忆默认上下班时刻
+            let last_range = list
+                .iter()
+                .filter(|s| {
+                    s.entry_mode == RaidEntryMode::Range
+                        && s.start_time.is_some()
+                        && s.end_time.is_some()
+                })
+                .max_by_key(|s| (s.workday.as_str(), s.start_time.unwrap_or(0)));
+
+            RaidDutyOverviewItem {
+                duty,
+                total_duration_ms,
+                session_count,
+                avg_duration_ms,
+                first_workday,
+                last_workday,
+                last_range_start_time: last_range.and_then(|s| s.start_time),
+                last_range_end_time: last_range.and_then(|s| s.end_time),
+            }
+        })
+        .collect();
+
+    // 排序：开荒中置顶，已过本在后；同状态内按最近打本日期/更新时间倒序
+    duty_items.sort_by(|a, b| {
+        let status_ord = |s: RaidStatus| match s {
+            RaidStatus::Prog => 0u8,
+            RaidStatus::Cleared => 1u8,
+        };
+        status_ord(a.duty.status)
+            .cmp(&status_ord(b.duty.status))
+            .then_with(|| b.last_workday.cmp(&a.last_workday))
+            .then_with(|| b.duty.updated_at.cmp(&a.duty.updated_at))
+    });
+
+    let available_months: Vec<String> = months_set.into_iter().rev().collect();
+
+    RaidOverview {
+        duties: duty_items,
+        sessions,
+        available_months,
     }
 }
 
@@ -451,6 +555,7 @@ mod tests {
         // 默认模式：active_days（已结束有记录天数 = 2 天，已结束总工时 = 6h -> 月均 3h）
         let overview_active = compute_month_overview(
             &sessions,
+            &[],
             2026,
             12,
             "04:00",
@@ -472,6 +577,7 @@ mod tests {
         // 备选模式：all_ended_days（已结束全部天数 = 4 天，已结束总工时 = 6h -> 月均 1.5h）
         let overview_all = compute_month_overview(
             &sessions,
+            &[],
             2026,
             12,
             "04:00",
@@ -492,6 +598,7 @@ mod tests {
         )];
         let overview = compute_month_overview(
             &sessions,
+            &[],
             2026,
             12,
             "04:00",
@@ -501,5 +608,108 @@ mod tests {
         assert_eq!(overview.stats.total_duration_ms, 3 * 3600 * 1000);
         assert_eq!(overview.stats.avg_duration_ms, None);
         assert_eq!(overview.stats.longest_day_duration_ms, None);
+    }
+
+    #[test]
+    fn test_raid_records_isolated_from_game_total_and_aggregated_correctly() {
+        use crate::models::RaidCategory;
+
+        let now = local_ms(2026, 12, 10, 12, 0, 0);
+        let game_sessions = vec![make_session(
+            "g1",
+            local_ms(2026, 12, 5, 20, 0, 0),
+            Some(local_ms(2026, 12, 5, 23, 0, 0)),
+        )];
+        let raid_records = vec![CalendarRaidRecord {
+            session_id: "r1".to_string(),
+            duty_id: "d1".to_string(),
+            duty_name: "绝伊甸".to_string(),
+            duty_category: RaidCategory::Ultimate,
+            entry_mode: RaidEntryMode::Duration,
+            workday: "2026-12-05".to_string(),
+            start_time: None,
+            end_time: None,
+            duration_ms: 2 * 3600 * 1000,
+            note: "P3渡劫".to_string(),
+        }];
+
+        let overview = compute_month_overview(
+            &game_sessions,
+            &raid_records,
+            2026,
+            12,
+            "04:00",
+            MonthlyAvgMode::ActiveDays,
+            now,
+        );
+        // 主统计总工时仍为 3h，不重复叠加固定队 2h
+        assert_eq!(overview.stats.total_duration_ms, 3 * 3600 * 1000);
+        let day5 = overview
+            .daily_summaries
+            .iter()
+            .find(|d| d.workday == "2026-12-05")
+            .unwrap();
+        assert_eq!(day5.total_duration_ms, 3 * 3600 * 1000);
+        assert_eq!(day5.raid_total_duration_ms, 2 * 3600 * 1000);
+        assert_eq!(day5.raid_session_count, 1);
+
+        let duties = vec![
+            RaidDuty {
+                id: "d-cleared".to_string(),
+                name: "绝欧米茄".to_string(),
+                category: RaidCategory::Ultimate,
+                status: RaidStatus::Cleared,
+                created_at: 1,
+                updated_at: 20,
+            },
+            RaidDuty {
+                id: "d-prog".to_string(),
+                name: "绝伊甸".to_string(),
+                category: RaidCategory::Ultimate,
+                status: RaidStatus::Prog,
+                created_at: 2,
+                updated_at: 10,
+            },
+        ];
+        let raid_sessions = vec![
+            RaidSession {
+                id: "rs1".to_string(),
+                duty_id: "d-prog".to_string(),
+                entry_mode: RaidEntryMode::Duration,
+                workday: "2026-11-28".to_string(),
+                start_time: None,
+                end_time: None,
+                duration_ms: 2 * 3600 * 1000,
+                note: "P1".to_string(),
+                created_at: 1,
+                updated_at: 1,
+            },
+            RaidSession {
+                id: "rs2".to_string(),
+                duty_id: "d-prog".to_string(),
+                entry_mode: RaidEntryMode::Duration,
+                workday: "2026-12-05".to_string(),
+                start_time: None,
+                end_time: None,
+                duration_ms: 4 * 3600 * 1000,
+                note: "P3".to_string(),
+                created_at: 2,
+                updated_at: 2,
+            },
+        ];
+        let raid_ov = compute_raid_overview(duties, raid_sessions);
+        // 开荒中应排在已过本之前
+        assert_eq!(raid_ov.duties[0].duty.id, "d-prog");
+        assert_eq!(raid_ov.duties[0].total_duration_ms, 6 * 3600 * 1000);
+        assert_eq!(raid_ov.duties[0].avg_duration_ms, 3 * 3600 * 1000);
+        assert_eq!(
+            raid_ov.duties[0].first_workday.as_deref(),
+            Some("2026-11-28")
+        );
+        assert_eq!(
+            raid_ov.duties[0].last_workday.as_deref(),
+            Some("2026-12-05")
+        );
+        assert_eq!(raid_ov.available_months, vec!["2026-12", "2026-11"]);
     }
 }

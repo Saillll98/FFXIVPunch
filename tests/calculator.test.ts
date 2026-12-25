@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   computeMonthOverview,
+  computeRaidOverview,
   mergeIntervals,
   mergedDurationMs,
   splitSessionByCutoff,
   workdayOfTimestamp,
 } from "@/utils/calculator";
-import type { PunchSession } from "@/types";
+import type { CalendarRaidRecord, PunchSession, RaidDuty, RaidSession } from "@/types";
 
 function localMs(y: number, m: number, d: number, hh: number, mm: number, ss = 0): number {
   return new Date(y, m - 1, d, hh, mm, ss, 0).getTime();
@@ -139,5 +140,94 @@ describe("FFXIVPunch 逻辑日与工时计算引擎", () => {
     expect(overview.stats.totalDurationMs).toBe(3 * 3600_000);
     expect(overview.stats.avgDurationMs).toBeNull();
     expect(overview.stats.longestDayDurationMs).toBeNull();
+  });
+
+  it("开荒记录应独立于游戏总工时统计，且按状态排序并提取跨月列表", () => {
+    const now = localMs(2026, 12, 10, 12, 0);
+    const gameSessions = [
+      makeSession("g1", localMs(2026, 12, 5, 20, 0), localMs(2026, 12, 5, 23, 0)),
+    ];
+    const calendarRaid: CalendarRaidRecord[] = [
+      {
+        sessionId: "rs1",
+        dutyId: "d1",
+        dutyName: "绝伊甸",
+        dutyCategory: "ULTIMATE",
+        entryMode: "DURATION",
+        workday: "2026-12-05",
+        startTime: null,
+        endTime: null,
+        durationMs: 2 * 3600_000,
+        note: "P3渡劫",
+      },
+    ];
+
+    const monthOv = computeMonthOverview(
+      gameSessions,
+      2026,
+      12,
+      "04:00",
+      "active_days",
+      now,
+      calendarRaid
+    );
+    expect(monthOv.stats.totalDurationMs).toBe(3 * 3600_000);
+    const day5 = monthOv.dailySummaries.find((d) => d.workday === "2026-12-05");
+    expect(day5?.totalDurationMs).toBe(3 * 3600_000);
+    expect(day5?.raidTotalDurationMs).toBe(2 * 3600_000);
+    expect(day5?.raidSessionCount).toBe(1);
+
+    const duties: RaidDuty[] = [
+      {
+        id: "d-cleared",
+        name: "绝欧米茄",
+        category: "ULTIMATE",
+        status: "CLEARED",
+        createdAt: 1,
+        updatedAt: 20,
+      },
+      {
+        id: "d-prog",
+        name: "绝伊甸",
+        category: "ULTIMATE",
+        status: "PROG",
+        createdAt: 2,
+        updatedAt: 10,
+      },
+    ];
+    const raidSessions: RaidSession[] = [
+      {
+        id: "r1",
+        dutyId: "d-prog",
+        entryMode: "DURATION",
+        workday: "2026-11-28",
+        startTime: null,
+        endTime: null,
+        durationMs: 2 * 3600_000,
+        note: "P1",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        id: "r2",
+        dutyId: "d-prog",
+        entryMode: "DURATION",
+        workday: "2026-12-05",
+        startTime: null,
+        endTime: null,
+        durationMs: 4 * 3600_000,
+        note: "P3",
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    ];
+
+    const raidOv = computeRaidOverview(duties, raidSessions);
+    expect(raidOv.duties[0].duty.id).toBe("d-prog");
+    expect(raidOv.duties[0].totalDurationMs).toBe(6 * 3600_000);
+    expect(raidOv.duties[0].avgDurationMs).toBe(3 * 3600_000);
+    expect(raidOv.duties[0].firstWorkday).toBe("2026-11-28");
+    expect(raidOv.duties[0].lastWorkday).toBe("2026-12-05");
+    expect(raidOv.availableMonths).toEqual(["2026-12", "2026-11"]);
   });
 });

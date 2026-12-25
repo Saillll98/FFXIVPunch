@@ -10,6 +10,12 @@ import type {
   ImportResult,
   LiveStatus,
   MonthOverview,
+  RaidCategory,
+  RaidDuty,
+  RaidEntryMode,
+  RaidOverview,
+  RaidSession,
+  RaidStatus,
   SessionMutationResult,
   UpdateCheckResult,
 } from "@/types";
@@ -203,5 +209,68 @@ export const api = {
     return listen("punch://reminder-triggered", (e) =>
       cb(e.payload as { workday: string; limitMinutes: number; message: string })
     );
+  },
+
+  // ==================== 开荒记录（固定队）接口 ====================
+
+  async getRaidOverview(): Promise<RaidOverview> {
+    if (!isTauriRuntime()) return mockBackend.getRaidOverview();
+    return invoke<RaidOverview>("get_raid_overview");
+  },
+
+  async createRaidDuty(
+    name: string,
+    category: RaidCategory,
+    status: RaidStatus
+  ): Promise<RaidDuty> {
+    if (!isTauriRuntime()) return mockBackend.createRaidDuty(name, category, status);
+    return invoke<RaidDuty>("create_raid_duty", { name, category, status });
+  },
+
+  async updateRaidDuty(
+    id: string,
+    name: string,
+    category: RaidCategory,
+    status: RaidStatus
+  ): Promise<RaidDuty> {
+    if (!isTauriRuntime()) return mockBackend.updateRaidDuty(id, name, category, status);
+    return invoke<RaidDuty>("update_raid_duty", { id, name, category, status });
+  },
+
+  async deleteRaidDuty(id: string): Promise<void> {
+    if (!isTauriRuntime()) return mockBackend.deleteRaidDuty(id);
+    return invoke<void>("delete_raid_duty", { id });
+  },
+
+  async createRaidSession(params: {
+    dutyId: string;
+    entryMode: RaidEntryMode;
+    workday: string;
+    startTime: number | null;
+    endTime: number | null;
+    durationMs: number;
+    note: string;
+  }): Promise<RaidSession> {
+    if (!isTauriRuntime()) return mockBackend.createRaidSession(params);
+    return invoke<RaidSession>("create_raid_session", params);
+  },
+
+  async updateRaidSession(params: {
+    id: string;
+    dutyId: string;
+    entryMode: RaidEntryMode;
+    workday: string;
+    startTime: number | null;
+    endTime: number | null;
+    durationMs: number;
+    note: string;
+  }): Promise<RaidSession> {
+    if (!isTauriRuntime()) return mockBackend.updateRaidSession(params);
+    return invoke<RaidSession>("update_raid_session", params);
+  },
+
+  async deleteRaidSession(id: string): Promise<void> {
+    if (!isTauriRuntime()) return mockBackend.deleteRaidSession(id);
+    return invoke<void>("delete_raid_session", { id });
   },
 };

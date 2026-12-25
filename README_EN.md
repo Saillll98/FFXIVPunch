@@ -28,7 +28,8 @@
 - **Zero-Intrusion Process Monitoring**: Detects `ffxiv_dx11.exe` / `ffxiv.exe` via standard Win32 read-only APIs without memory reading, DLL injection, or administrator privileges (excludes launchers).
 - **Crash & Sleep Resilience**: 30-second SQLite WAL heartbeat recovery, automatic session closing on Windows sleep/hibernate/shutdown, multi-instance deduplication, and silent system tray autostart.
 - **Custom Day Cutoff Time**: Defaults to `04:00` AM. Cross-cutoff sessions are dynamically split across logical days while preserving raw records for lossless recalculation.
-- **Rich Views**: Punch Records (with manual entry/edit/delete), Daily Work Hours summary, Monthly Heatmap Calendar, and customizable Settings.
+- **Dedicated Static / Raid Progression Tracker**: Create custom duties with difficulty tags (`Ultimate` / `Savage` / `Other`) and status (`Progging` / `Cleared`), log raid sessions by time range or quick duration presets (`1CD = 2h`), view all-time or monthly stats, and optionally display raid badges in the monthly calendar without double-counting game playtime.
+- **Rich Views**: Punch Records (with manual entry/edit/delete), Daily Work Hours summary, Monthly Heatmap Calendar, Raid Progression workspace, and customizable Settings.
 - **Data Portability & Personalization**: JSON/CSV import & export, custom data directory migration, daily playtime reminder notifications, Light/Dark/System themes, 1:1 avatar cropping, and custom frosted-glass background images.
 
 ## Download & Installation
@@ -45,11 +46,18 @@ Automatically logs every login/logout session, splits cross-cutoff overnight ses
 ![Punch Records](./docs/images/01-punch-records.png)
 
 ### Daily Work Hours & Monthly Heatmap Calendar
-Inspect earliest login / latest logout per logical day (with expandable session details) or visualize your monthly activity in a 5-level heatmap calendar with quick manual entry.
+Inspect earliest login / latest logout per logical day (with expandable session details) or visualize your monthly activity in a 5-level heatmap calendar with optional raid badges and quick manual entry.
 
 ![Daily Work Hours](./docs/images/03-work-hours.png)
 
 ![Monthly Heatmap Calendar](./docs/images/04-calendar-heatmap.png)
+
+### Static Raid Progression Tracker
+Organize custom duties (`Ultimate` / `Savage` / `Other`), track cumulative or monthly progression hours separately from overall game playtime, and log sessions via start/end time or quick `1CD / 1.5CD / 2CD` presets.
+
+![Raid Progression Tracker](./docs/images/06-raid-prog.png)
+
+![Quick Raid Session Entry](./docs/images/07-raid-entry-modal.png)
 
 ### Personalization & Dark Mode
 Customize your character name, crop and upload an avatar, switch between Light / Dark / System themes, and apply a custom background image with opacity & blur sliders.

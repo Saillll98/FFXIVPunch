@@ -1,15 +1,16 @@
 use crate::config;
 use crate::core::calculator::{
-    compute_month_overview, compute_workday_duration_ms, month_bounds_ms, parse_cutoff_minutes,
-    workday_bounds_ms, workday_of_timestamp,
+    compute_month_overview, compute_raid_overview, compute_workday_duration_ms, month_bounds_ms,
+    parse_cutoff_minutes, workday_bounds_ms, workday_of_timestamp,
 };
 use crate::core::reminder::{self, STATE_KEY_LAST_REMINDED_WORKDAY};
 use crate::core::state_machine::AppState;
 use crate::io;
 use crate::models::{
     AppRuntimeInfo, AppSettings, AssetDataResponse, ImportPreview, ImportResult, LiveStatus,
-    MonthOverview, PunchSession, SessionMutationResult, SessionSource, SessionStatus,
-    UpdateCheckResult, APP_VERSION, REPO_NAME, REPO_OWNER,
+    MonthOverview, PunchSession, RaidCategory, RaidDuty, RaidEntryMode, RaidOverview, RaidSession,
+    RaidStatus, SessionMutationResult, SessionSource, SessionStatus, UpdateCheckResult,
+    APP_VERSION, REPO_NAME, REPO_OWNER,
 };
 use crate::tray;
 use chrono::Utc;
@@ -34,16 +35,19 @@ pub fn get_month_overview(
     let (month_start, month_end) = month_bounds_ms(year, month, cutoff_min);
     let now_ms = Utc::now().timestamp_millis();
 
-    let sessions = {
+    let (sessions, raid_records) = {
         let db = state
             .db
             .lock()
             .map_err(|_| "获取数据库锁失败".to_string())?;
-        db.list_sessions_overlapping(month_start, month_end)?
+        let s = db.list_sessions_overlapping(month_start, month_end)?;
+        let r = db.list_calendar_raid_records_by_month(year, month)?;
+        (s, r)
     };
 
     Ok(compute_month_overview(
         &sessions,
+        &raid_records,
         year,
         month,
         &settings.data.day_cutoff_time,
@@ -445,4 +449,217 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
         release_url: dto.html_url,
         release_notes: dto.body.unwrap_or_default(),
     })
+}
+
+// ==================== 开荒记录（固定队）IPC 命令 ====================
+
+#[tauri::command]
+pub fn get_raid_overview(state: State<'_, Arc<AppState>>) -> Result<RaidOverview, String> {
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    let duties = db.list_raid_duties()?;
+    let sessions = db.list_all_raid_sessions()?;
+    Ok(compute_raid_overview(duties, sessions))
+}
+
+#[tauri::command]
+pub fn create_raid_duty(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    category: RaidCategory,
+    status: RaidStatus,
+) -> Result<RaidDuty, String> {
+    let trimmed = name.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("副本名称不能为空".to_string());
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    let duty = RaidDuty {
+        id: Uuid::now_v7().to_string(),
+        name: trimmed.chars().take(48).collect(),
+        category,
+        status,
+        created_at: now_ms,
+        updated_at: now_ms,
+    };
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    db.insert_raid_duty(&duty)?;
+    Ok(duty)
+}
+
+#[tauri::command]
+pub fn update_raid_duty(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    name: String,
+    category: RaidCategory,
+    status: RaidStatus,
+) -> Result<RaidDuty, String> {
+    let trimmed: String = name.trim().chars().take(48).collect();
+    if trimmed.is_empty() {
+        return Err("副本名称不能为空".to_string());
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    db.update_raid_duty(&id, &trimmed, category, status, now_ms)
+}
+
+#[tauri::command]
+pub fn delete_raid_duty(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    db.soft_delete_raid_duty(&id, now_ms)
+}
+
+fn validate_and_normalize_raid_session(
+    entry_mode: RaidEntryMode,
+    workday: String,
+    start_time: Option<i64>,
+    end_time: Option<i64>,
+    duration_ms: i64,
+    cutoff_time: &str,
+) -> Result<(String, Option<i64>, Option<i64>, i64), String> {
+    match entry_mode {
+        RaidEntryMode::Range => {
+            let s = start_time.ok_or_else(|| "请选择开始时间".to_string())?;
+            let e = end_time.ok_or_else(|| "请选择结束时间".to_string())?;
+            if e <= s {
+                return Err("结束时间必须晚于开始时间".to_string());
+            }
+            let diff = e - s;
+            if diff > 24 * 3600 * 1000 {
+                return Err("单次打本时长不能超过 24 小时".to_string());
+            }
+            let cutoff_min = parse_cutoff_minutes(cutoff_time);
+            let wd = workday_of_timestamp(s, cutoff_min)
+                .format("%Y-%m-%d")
+                .to_string();
+            Ok((wd, Some(s), Some(e), diff))
+        }
+        RaidEntryMode::Duration => {
+            if chrono::NaiveDate::parse_from_str(workday.trim(), "%Y-%m-%d").is_err() {
+                return Err("请选择有效的日期".to_string());
+            }
+            if duration_ms <= 0 {
+                return Err("打本时长必须大于 0".to_string());
+            }
+            if duration_ms > 24 * 3600 * 1000 {
+                return Err("单次打本时长不能超过 24 小时".to_string());
+            }
+            Ok((workday.trim().to_string(), None, None, duration_ms))
+        }
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn create_raid_session(
+    state: State<'_, Arc<AppState>>,
+    duty_id: String,
+    entry_mode: RaidEntryMode,
+    workday: String,
+    start_time: Option<i64>,
+    end_time: Option<i64>,
+    duration_ms: i64,
+    note: String,
+) -> Result<RaidSession, String> {
+    let settings = state.current_settings();
+    let (norm_wd, norm_s, norm_e, norm_dur) = validate_and_normalize_raid_session(
+        entry_mode,
+        workday,
+        start_time,
+        end_time,
+        duration_ms,
+        &settings.data.day_cutoff_time,
+    )?;
+
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    if db.get_raid_duty_by_id(&duty_id)?.is_none() {
+        return Err("所选副本不存在".to_string());
+    }
+
+    let session = RaidSession {
+        id: Uuid::now_v7().to_string(),
+        duty_id,
+        entry_mode,
+        workday: norm_wd,
+        start_time: norm_s,
+        end_time: norm_e,
+        duration_ms: norm_dur,
+        note: note.trim().chars().take(120).collect(),
+        created_at: now_ms,
+        updated_at: now_ms,
+    };
+    db.insert_raid_session(&session)?;
+    Ok(session)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn update_raid_session(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    duty_id: String,
+    entry_mode: RaidEntryMode,
+    workday: String,
+    start_time: Option<i64>,
+    end_time: Option<i64>,
+    duration_ms: i64,
+    note: String,
+) -> Result<RaidSession, String> {
+    let settings = state.current_settings();
+    let (norm_wd, norm_s, norm_e, norm_dur) = validate_and_normalize_raid_session(
+        entry_mode,
+        workday,
+        start_time,
+        end_time,
+        duration_ms,
+        &settings.data.day_cutoff_time,
+    )?;
+
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    if db.get_raid_duty_by_id(&duty_id)?.is_none() {
+        return Err("所选副本不存在".to_string());
+    }
+
+    db.update_raid_session(
+        &id,
+        &duty_id,
+        entry_mode,
+        &norm_wd,
+        norm_s,
+        norm_e,
+        norm_dur,
+        &note.trim().chars().take(120).collect::<String>(),
+        now_ms,
+    )
+}
+
+#[tauri::command]
+pub fn delete_raid_session(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    db.soft_delete_raid_session(&id, now_ms)
 }

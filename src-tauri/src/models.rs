@@ -104,6 +104,8 @@ pub struct DailySummary {
     pub total_duration_ms: i64,
     pub session_count: u32,
     pub is_ended: bool,
+    pub raid_total_duration_ms: i64,
+    pub raid_session_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,6 +132,7 @@ pub struct MonthOverview {
     pub stats: MonthStats,
     pub records: Vec<SplitPunchRecord>,
     pub daily_summaries: Vec<DailySummary>,
+    pub raid_records: Vec<CalendarRaidRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,11 +180,17 @@ pub struct GeneralSettings {
     pub min_session_duration_sec: u64,
 }
 
+fn default_show_raid_in_calendar() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataSettings {
     pub day_cutoff_time: String,
     pub monthly_avg_mode: MonthlyAvgMode,
+    #[serde(default = "default_show_raid_in_calendar")]
+    pub show_raid_in_calendar: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +235,7 @@ impl Default for AppSettings {
             data: DataSettings {
                 day_cutoff_time: "04:00".to_string(),
                 monthly_avg_mode: MonthlyAvgMode::ActiveDays,
+                show_raid_in_calendar: true,
             },
             reminder: ReminderSettings {
                 daily_limit_minutes: 0,
@@ -288,4 +298,138 @@ pub struct UpdateCheckResult {
     pub has_update: bool,
     pub release_url: String,
     pub release_notes: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RaidCategory {
+    Ultimate,
+    Savage,
+    Other,
+}
+
+impl RaidCategory {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Ultimate => "ULTIMATE",
+            Self::Savage => "SAVAGE",
+            Self::Other => "OTHER",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value.to_uppercase().as_str() {
+            "ULTIMATE" => Self::Ultimate,
+            "OTHER" => Self::Other,
+            _ => Self::Savage,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RaidStatus {
+    Prog,
+    Cleared,
+}
+
+impl RaidStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Prog => "PROG",
+            Self::Cleared => "CLEARED",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value.to_uppercase().as_str() {
+            "CLEARED" => Self::Cleared,
+            _ => Self::Prog,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RaidEntryMode {
+    Range,
+    Duration,
+}
+
+impl RaidEntryMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Range => "RANGE",
+            Self::Duration => "DURATION",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value.to_uppercase().as_str() {
+            "DURATION" => Self::Duration,
+            _ => Self::Range,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RaidDuty {
+    pub id: String,
+    pub name: String,
+    pub category: RaidCategory,
+    pub status: RaidStatus,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RaidSession {
+    pub id: String,
+    pub duty_id: String,
+    pub entry_mode: RaidEntryMode,
+    pub workday: String,
+    pub start_time: Option<i64>,
+    pub end_time: Option<i64>,
+    pub duration_ms: i64,
+    pub note: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RaidDutyOverviewItem {
+    pub duty: RaidDuty,
+    pub total_duration_ms: i64,
+    pub session_count: u32,
+    pub avg_duration_ms: i64,
+    pub first_workday: Option<String>,
+    pub last_workday: Option<String>,
+    pub last_range_start_time: Option<i64>,
+    pub last_range_end_time: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RaidOverview {
+    pub duties: Vec<RaidDutyOverviewItem>,
+    pub sessions: Vec<RaidSession>,
+    pub available_months: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarRaidRecord {
+    pub session_id: String,
+    pub duty_id: String,
+    pub duty_name: String,
+    pub duty_category: RaidCategory,
+    pub entry_mode: RaidEntryMode,
+    pub workday: String,
+    pub start_time: Option<i64>,
+    pub end_time: Option<i64>,
+    pub duration_ms: i64,
+    pub note: String,
 }

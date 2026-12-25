@@ -1,8 +1,13 @@
 import type {
+  CalendarRaidRecord,
   DailySummary,
   MonthOverview,
   MonthlyAvgMode,
   PunchSession,
+  RaidDuty,
+  RaidDutyOverviewItem,
+  RaidOverview,
+  RaidSession,
   SplitPunchRecord,
 } from "@/types";
 import { pad2 } from "@/utils/time";
@@ -150,12 +155,24 @@ export function computeMonthOverview(
   month: number,
   cutoffTime: string,
   avgMode: MonthlyAvgMode,
-  nowMs: number
+  nowMs: number,
+  raidRecords: CalendarRaidRecord[] = []
 ): MonthOverview {
   const cutoffMinutes = parseCutoffMinutes(cutoffTime);
   const currentWorkday = workdayOfTimestamp(nowMs, cutoffMinutes);
   const totalDays = daysInMonth(year, month);
   const monthPrefix = `${year}-${pad2(month)}-`;
+
+  const raidByDay = new Map<string, { durationMs: number; count: number }>();
+  const monthRaidRecords: CalendarRaidRecord[] = [];
+  for (const rec of raidRecords) {
+    if (!rec.workday.startsWith(monthPrefix)) continue;
+    monthRaidRecords.push(rec);
+    const prev = raidByDay.get(rec.workday) ?? { durationMs: 0, count: 0 };
+    prev.durationMs += Math.max(0, rec.durationMs);
+    prev.count += 1;
+    raidByDay.set(rec.workday, prev);
+  }
 
   const monthRecords: SplitPunchRecord[] = [];
   const daySegments = new Map<string, SplitPunchRecord[]>();
@@ -228,6 +245,7 @@ export function computeMonthOverview(
         }
       }
 
+      const raidDay = raidByDay.get(wd) ?? { durationMs: 0, count: 0 };
       dailySummaries.push({
         workday: wd,
         earliestLogin,
@@ -237,8 +255,11 @@ export function computeMonthOverview(
         totalDurationMs: dayDuration,
         sessionCount: segs.length,
         isEnded,
+        raidTotalDurationMs: raidDay.durationMs,
+        raidSessionCount: raidDay.count,
       });
     } else {
+      const raidDay = raidByDay.get(wd) ?? { durationMs: 0, count: 0 };
       dailySummaries.push({
         workday: wd,
         earliestLogin: null,
@@ -248,6 +269,8 @@ export function computeMonthOverview(
         totalDurationMs: 0,
         sessionCount: 0,
         isEnded,
+        raidTotalDurationMs: raidDay.durationMs,
+        raidSessionCount: raidDay.count,
       });
     }
   }
@@ -275,5 +298,80 @@ export function computeMonthOverview(
     },
     records: monthRecords,
     dailySummaries,
+    raidRecords: monthRaidRecords,
+  };
+}
+
+export function computeRaidOverview(
+  duties: RaidDuty[],
+  sessions: RaidSession[]
+): RaidOverview {
+  const sessionsByDuty = new Map<string, RaidSession[]>();
+  const monthsSet = new Set<string>();
+
+  const sortedSessions = [...sessions].sort((a, b) => {
+    const wdCmp = b.workday.localeCompare(a.workday);
+    if (wdCmp !== 0) return wdCmp;
+    return (b.startTime ?? b.createdAt) - (a.startTime ?? a.createdAt);
+  });
+
+  for (const s of sortedSessions) {
+    const arr = sessionsByDuty.get(s.dutyId) ?? [];
+    arr.push(s);
+    sessionsByDuty.set(s.dutyId, arr);
+    if (s.workday.length >= 7) {
+      monthsSet.add(s.workday.slice(0, 7));
+    }
+  }
+
+  const dutyItems: RaidDutyOverviewItem[] = duties.map((duty) => {
+    const list = sessionsByDuty.get(duty.id) ?? [];
+    const totalDurationMs = list.reduce((acc, s) => acc + Math.max(0, s.durationMs), 0);
+    const sessionCount = list.length;
+    const avgDurationMs = sessionCount > 0 ? Math.floor(totalDurationMs / sessionCount) : 0;
+
+    let firstWorkday: string | null = null;
+    let lastWorkday: string | null = null;
+    let lastRange: RaidSession | null = null;
+
+    for (const s of list) {
+      if (firstWorkday === null || s.workday < firstWorkday) firstWorkday = s.workday;
+      if (lastWorkday === null || s.workday > lastWorkday) lastWorkday = s.workday;
+      if (s.entryMode === "RANGE" && s.startTime !== null && s.endTime !== null) {
+        if (
+          !lastRange ||
+          s.workday > lastRange.workday ||
+          (s.workday === lastRange.workday && (s.startTime ?? 0) > (lastRange.startTime ?? 0))
+        ) {
+          lastRange = s;
+        }
+      }
+    }
+
+    return {
+      duty,
+      totalDurationMs,
+      sessionCount,
+      avgDurationMs,
+      firstWorkday,
+      lastWorkday,
+      lastRangeStartTime: lastRange?.startTime ?? null,
+      lastRangeEndTime: lastRange?.endTime ?? null,
+    };
+  });
+
+  dutyItems.sort((a, b) => {
+    const statusOrd = (st: RaidDuty["status"]) => (st === "PROG" ? 0 : 1);
+    const diff = statusOrd(a.duty.status) - statusOrd(b.duty.status);
+    if (diff !== 0) return diff;
+    const lastCmp = (b.lastWorkday ?? "").localeCompare(a.lastWorkday ?? "");
+    if (lastCmp !== 0) return lastCmp;
+    return b.duty.updatedAt - a.duty.updatedAt;
+  });
+
+  return {
+    duties: dutyItems,
+    sessions: sortedSessions,
+    availableMonths: Array.from(monthsSet).sort().reverse(),
   };
 }
