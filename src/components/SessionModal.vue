@@ -4,6 +4,7 @@ import { X, AlertTriangle, SplitSquareHorizontal } from "lucide-vue-next";
 import type { SplitPunchRecord } from "@/types";
 import { useAppStore } from "@/stores/appStore";
 import { api } from "@/api";
+import DateTimePicker from "@/components/DateTimePicker.vue";
 import { parseCutoffMinutes, workdayOfTimestamp } from "@/utils/calculator";
 import {
   formatDateTime,
@@ -173,14 +174,17 @@ async function handleSubmit() {
           <label class="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">
             登录时间（开始）
           </label>
-          <input v-model="startInput" type="datetime-local" required class="input-base font-mono" />
+          <DateTimePicker v-model="startInput" />
         </div>
 
         <div>
           <label class="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">
             登出时间（结束）
           </label>
-          <input v-model="endInput" type="datetime-local" required class="input-base font-mono" />
+          <DateTimePicker v-model="endInput" />
+          <p class="mt-1 text-[11px] text-slate-400 dark:text-slate-500">
+            提示：点时钟可展开 24 小时全量网格直接点选，或在时/分框上滚轮精确 ±1 步进
+          </p>
         </div>
 
         <div>

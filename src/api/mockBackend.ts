@@ -424,7 +424,7 @@ export const mockBackend = {
 
   async getRuntimeInfo(): Promise<AppRuntimeInfo> {
     return {
-      version: "0.2.0",
+      version: "0.2.1",
       dataDir: mockDataDir,
       appDir: "C:\\Program Files\\FFXIVPunch",
       repoUrl: "https://github.com/Saillll98/FFXIVPunch",
@@ -619,8 +619,8 @@ export const mockBackend = {
 
   async checkForUpdates(): Promise<UpdateCheckResult> {
     return {
-      currentVersion: "0.2.0",
-      latestVersion: "0.2.0",
+      currentVersion: "0.2.1",
+      latestVersion: "0.2.1",
       hasUpdate: false,
       releaseUrl: "https://github.com/Saillll98/FFXIVPunch/releases",
       releaseNotes: "当前已是最新版本（浏览器预览模式）。",

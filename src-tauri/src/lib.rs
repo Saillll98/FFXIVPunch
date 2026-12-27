@@ -41,6 +41,13 @@ pub fn run() {
                     }
                 }
 
+                // 发布版启动自检：若配置开启了开机自启，自动校验并补写/校正 Windows 注册表自启项
+                // 防止 NSIS 覆盖升级卸载旧版时清除自启项，或更换安装目录后路径失效
+                #[cfg(not(debug_assertions))]
+                if state.current_settings().general.auto_start {
+                    let _ = commands::sync_autostart(&handle, true, &state.current_data_dir());
+                }
+
                 // 初始化系统托盘
                 tray::init_tray(&handle, Arc::clone(&state))?;
 

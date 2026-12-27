@@ -15,7 +15,7 @@ use crate::models::{
 use crate::tray;
 use chrono::Utc;
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
@@ -162,6 +162,34 @@ pub fn get_settings(state: State<'_, Arc<AppState>>) -> AppSettings {
     state.current_settings()
 }
 
+/// 同步 Windows 开机自启注册表项，确保注册表状态与 settings.json 保持一致
+pub fn sync_autostart(app: &AppHandle, enabled: bool, data_dir: &Path) -> Result<(), String> {
+    let autolaunch = app.autolaunch();
+    if enabled {
+        let was_enabled = autolaunch.is_enabled().unwrap_or(false);
+        // 无论此前是否存在都幂等写入一次，确保升级重装或更换安装目录后 exe 路径始终最新
+        autolaunch.enable().map_err(|e| {
+            let msg = format!("写入开机自启动注册表失败: {e}");
+            config::append_log(data_dir, "ERROR", &msg);
+            msg
+        })?;
+        if !was_enabled {
+            config::append_log(
+                data_dir,
+                "INFO",
+                "启动自检已自动恢复 Windows 开机自启动注册表项",
+            );
+        }
+    } else if autolaunch.is_enabled().unwrap_or(false) {
+        autolaunch.disable().map_err(|e| {
+            let msg = format!("关闭开机自启动注册表失败: {e}");
+            config::append_log(data_dir, "ERROR", &msg);
+            msg
+        })?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn update_settings(
     app: AppHandle,
@@ -177,14 +205,13 @@ pub fn update_settings(
 
     config::normalize_settings(&mut new_settings);
 
-    // 同步 Windows 开机自启注册表项
-    if new_settings.general.auto_start != old_settings.general.auto_start {
-        let autolaunch = app.autolaunch();
-        if new_settings.general.auto_start {
-            let _ = autolaunch.enable();
-        } else {
-            let _ = autolaunch.disable();
-        }
+    let data_dir = state.current_data_dir();
+
+    // 同步 Windows 开机自启注册表项（开启时每次保存也做幂等校验，关闭时移除）
+    if new_settings.general.auto_start != old_settings.general.auto_start
+        || new_settings.general.auto_start
+    {
+        sync_autostart(&app, new_settings.general.auto_start, &data_dir)?;
     }
 
     // 若用户调高了当日提醒阈值且当前累计时长尚未超过新阈值，重置今日防重标记以便再次提醒
@@ -203,7 +230,6 @@ pub fn update_settings(
         }
     }
 
-    let data_dir = state.current_data_dir();
     config::save_settings(&data_dir, &new_settings)?;
 
     if let Ok(mut guard) = state.settings.write() {
