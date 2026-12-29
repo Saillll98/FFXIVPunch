@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted } from "vue";
-import { ClipboardList, BarChart3, Calendar, Swords, Settings } from "lucide-vue-next";
+import { ClipboardList, BarChart3, Calendar, Swords, ListChecks, Settings } from "lucide-vue-next";
 import { useAppStore } from "@/stores/appStore";
 import type { MainTab } from "@/types";
 import HeaderBar from "@/components/HeaderBar.vue";
@@ -8,6 +8,7 @@ import PunchRecordsView from "@/views/PunchRecordsView.vue";
 import WorkHoursView from "@/views/WorkHoursView.vue";
 import CalendarView from "@/views/CalendarView.vue";
 import RaidProgView from "@/views/RaidProgView.vue";
+import TodoListView from "@/views/TodoListView.vue";
 import SettingsView from "@/views/SettingsView.vue";
 
 const store = useAppStore();
@@ -17,6 +18,7 @@ const tabs: Array<{ key: MainTab; label: string; icon: typeof ClipboardList }> =
   { key: "workhours", label: "工时记录", icon: BarChart3 },
   { key: "calendar", label: "日历", icon: Calendar },
   { key: "raid", label: "开荒记录", icon: Swords },
+  { key: "todo", label: "待办清单", icon: ListChecks },
   { key: "settings", label: "设置", icon: Settings },
 ];
 
@@ -69,6 +71,7 @@ onMounted(() => {
       <WorkHoursView v-else-if="store.activeTab === 'workhours'" />
       <CalendarView v-else-if="store.activeTab === 'calendar'" />
       <RaidProgView v-else-if="store.activeTab === 'raid'" />
+      <TodoListView v-else-if="store.activeTab === 'todo'" />
       <SettingsView v-else />
     </main>
 

@@ -1,6 +1,6 @@
 use crate::models::{
     CalendarRaidRecord, PunchSession, RaidCategory, RaidDuty, RaidEntryMode, RaidSession,
-    RaidStatus, SessionSource, SessionStatus,
+    RaidStatus, SessionSource, SessionStatus, TodoCycleType, TodoItem,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -96,6 +96,23 @@ impl Database {
                 CREATE INDEX IF NOT EXISTS idx_raid_sessions_workday
                     ON raid_sessions (workday)
                     WHERE deleted_at IS NULL;
+
+                CREATE TABLE IF NOT EXISTS todo_items (
+                    id                  TEXT PRIMARY KEY,
+                    title               TEXT NOT NULL,
+                    cycle_type          TEXT NOT NULL DEFAULT 'DAILY',
+                    note                TEXT NOT NULL DEFAULT '',
+                    sort_order          INTEGER NOT NULL DEFAULT 0,
+                    completed_cycle_key TEXT,
+                    completed_at        INTEGER,
+                    created_at          INTEGER NOT NULL,
+                    updated_at          INTEGER NOT NULL,
+                    deleted_at          INTEGER
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_todo_items_cycle
+                    ON todo_items (cycle_type, sort_order)
+                    WHERE deleted_at IS NULL;
                 ",
             )
             .map_err(|e| format!("初始化数据库结构失败: {e}"))
@@ -152,6 +169,39 @@ impl Database {
                 params![end_time, status.as_str(), id],
             )
             .map_err(|e| format!("闭合打卡会话失败: {e}"))?;
+        Ok(())
+    }
+
+    /// 查找最近一条已结束的自动采集会话（用于短间隔掉线自动合并续接）
+    pub fn find_latest_completed_auto_session(&self) -> Result<Option<PunchSession>, String> {
+        self.conn
+            .query_row(
+                "SELECT id, start_time, end_time, last_seen_at, source, status,
+                        process_name, note, created_at, updated_at
+                 FROM punch_sessions
+                 WHERE deleted_at IS NULL
+                   AND source = 'AUTO'
+                   AND status IN ('COMPLETED', 'RECOVERED')
+                   AND end_time IS NOT NULL
+                 ORDER BY end_time DESC
+                 LIMIT 1",
+                [],
+                Self::row_to_session,
+            )
+            .optional()
+            .map_err(|e| format!("查询最近自动打卡会话失败: {e}"))
+    }
+
+    /// 短间隔重连续接：将最近一条已结束的自动会话重新置为 RUNNING 状态
+    pub fn reopen_session(&self, id: &str, now_ms: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE punch_sessions
+                 SET end_time = NULL, last_seen_at = ?1, status = 'RUNNING', updated_at = ?1
+                 WHERE id = ?2 AND deleted_at IS NULL",
+                params![now_ms, id],
+            )
+            .map_err(|e| format!("续接打卡会话失败: {e}"))?;
         Ok(())
     }
 
@@ -667,6 +717,242 @@ impl Database {
             note: row.get(7)?,
             created_at: row.get(8)?,
             updated_at: row.get(9)?,
+        })
+    }
+
+    // ==================== 日常/周常待办清单数据操作 ====================
+
+    pub fn ensure_default_todos_seeded(&self, now_ms: i64) -> Result<(), String> {
+        if self.get_state("todos_seeded")?.is_some() {
+            return Ok(());
+        }
+        let existing_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM todo_items", [], |row| row.get(0))
+            .unwrap_or(0);
+        if existing_count == 0 {
+            let defaults: &[(&str, TodoCycleType, &str)] = &[
+                (
+                    "每日随机任务",
+                    TodoCycleType::Daily,
+                    "练级 / 讨伐 / 团队 / 主随",
+                ),
+                ("友好部族日常", TodoCycleType::Daily, "每日 12 次受理权"),
+                ("仙人微彩", TodoCycleType::Daily, "金碟游乐场每日 3 次"),
+                (
+                    "神典石周上限 (450)",
+                    TodoCycleType::Weekly,
+                    "每周二 16:00 重置",
+                ),
+                (
+                    "零式 / 大型任务清 CD",
+                    TodoCycleType::Weekly,
+                    "本周副本掉落进度",
+                ),
+                ("天书奇谈", TodoCycleType::Weekly, "伊迪亚希尔 9 枚贴纸"),
+                (
+                    "老主顾交易",
+                    TodoCycleType::Weekly,
+                    "每周 12 次采集/制作交纳",
+                ),
+                (
+                    "时尚品鉴",
+                    TodoCycleType::Weekly,
+                    "周五 16:00 开启，保底 6 万金碟币",
+                ),
+                ("仙人彩开奖", TodoCycleType::Weekly, "周六 20:00 开奖领奖"),
+            ];
+            for (idx, (title, cycle, note)) in defaults.iter().enumerate() {
+                let item = TodoItem {
+                    id: uuid::Uuid::now_v7().to_string(),
+                    title: (*title).to_string(),
+                    cycle_type: *cycle,
+                    note: (*note).to_string(),
+                    sort_order: idx as i32,
+                    completed_cycle_key: None,
+                    completed_at: None,
+                    created_at: now_ms,
+                    updated_at: now_ms,
+                };
+                self.insert_todo_item(&item)?;
+            }
+        }
+        self.set_state("todos_seeded", "1", now_ms)?;
+        Ok(())
+    }
+
+    pub fn insert_todo_item(&self, item: &TodoItem) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO todo_items (
+                    id, title, cycle_type, note, sort_order,
+                    completed_cycle_key, completed_at, created_at, updated_at, deleted_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL)",
+                params![
+                    item.id,
+                    item.title,
+                    item.cycle_type.as_str(),
+                    item.note,
+                    item.sort_order,
+                    item.completed_cycle_key,
+                    item.completed_at,
+                    item.created_at,
+                    item.updated_at,
+                ],
+            )
+            .map_err(|e| format!("添加待办项失败: {e}"))?;
+        Ok(())
+    }
+
+    pub fn next_todo_sort_order(&self, cycle_type: TodoCycleType) -> Result<i32, String> {
+        let max_order: Option<i32> = self
+            .conn
+            .query_row(
+                "SELECT MAX(sort_order) FROM todo_items WHERE cycle_type = ?1 AND deleted_at IS NULL",
+                params![cycle_type.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("查询待办排序失败: {e}"))?;
+        Ok(max_order.unwrap_or(-1) + 1)
+    }
+
+    pub fn update_todo_item(
+        &self,
+        id: &str,
+        title: &str,
+        cycle_type: TodoCycleType,
+        note: &str,
+        now_ms: i64,
+    ) -> Result<TodoItem, String> {
+        let affected = self
+            .conn
+            .execute(
+                "UPDATE todo_items
+                 SET title = ?1, cycle_type = ?2, note = ?3, updated_at = ?4
+                 WHERE id = ?5 AND deleted_at IS NULL",
+                params![title, cycle_type.as_str(), note, now_ms, id],
+            )
+            .map_err(|e| format!("更新待办项失败: {e}"))?;
+        if affected == 0 {
+            return Err("未找到要更新的待办项".to_string());
+        }
+        self.conn
+            .query_row(
+                "SELECT id, title, cycle_type, note, sort_order,
+                        completed_cycle_key, completed_at, created_at, updated_at
+                 FROM todo_items
+                 WHERE id = ?1 AND deleted_at IS NULL",
+                params![id],
+                Self::row_to_todo_item,
+            )
+            .map_err(|e| format!("读取更新后的待办项失败: {e}"))
+    }
+
+    pub fn set_todo_completion(
+        &self,
+        id: &str,
+        completed_cycle_key: Option<&str>,
+        completed_at: Option<i64>,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let affected = self
+            .conn
+            .execute(
+                "UPDATE todo_items
+                 SET completed_cycle_key = ?1, completed_at = ?2, updated_at = ?3
+                 WHERE id = ?4 AND deleted_at IS NULL",
+                params![completed_cycle_key, completed_at, now_ms, id],
+            )
+            .map_err(|e| format!("更新待办完成状态失败: {e}"))?;
+        if affected == 0 {
+            return Err("未找到对应的待办项".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn reset_todo_cycle(&self, cycle_type: TodoCycleType, now_ms: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE todo_items
+                 SET completed_cycle_key = NULL, completed_at = NULL, updated_at = ?1
+                 WHERE cycle_type = ?2 AND deleted_at IS NULL",
+                params![now_ms, cycle_type.as_str()],
+            )
+            .map_err(|e| format!("重置待办清单失败: {e}"))?;
+        Ok(())
+    }
+
+    pub fn reorder_todo_items(&self, ordered_ids: &[String], now_ms: i64) -> Result<(), String> {
+        for (idx, id) in ordered_ids.iter().enumerate() {
+            self.conn
+                .execute(
+                    "UPDATE todo_items SET sort_order = ?1, updated_at = ?2
+                     WHERE id = ?3 AND deleted_at IS NULL",
+                    params![idx as i32, now_ms, id],
+                )
+                .map_err(|e| format!("更新待办排序失败: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn soft_delete_todo_item(&self, id: &str, now_ms: i64) -> Result<(), String> {
+        let affected = self
+            .conn
+            .execute(
+                "UPDATE todo_items SET deleted_at = ?1, updated_at = ?1
+                 WHERE id = ?2 AND deleted_at IS NULL",
+                params![now_ms, id],
+            )
+            .map_err(|e| format!("删除待办项失败: {e}"))?;
+        if affected == 0 {
+            return Err("未找到要删除的待办项".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn list_all_todo_items(&self) -> Result<Vec<TodoItem>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, title, cycle_type, note, sort_order,
+                        completed_cycle_key, completed_at, created_at, updated_at
+                 FROM todo_items
+                 WHERE deleted_at IS NULL
+                 ORDER BY sort_order ASC, created_at ASC",
+            )
+            .map_err(|e| format!("准备查询待办清单失败: {e}"))?;
+        let rows = stmt
+            .query_map([], Self::row_to_todo_item)
+            .map_err(|e| format!("查询待办清单失败: {e}"))?;
+        let mut list = Vec::new();
+        for row in rows {
+            list.push(row.map_err(|e| format!("解析待办项失败: {e}"))?);
+        }
+        Ok(list)
+    }
+
+    pub fn clear_all_todo_items(&self, now_ms: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE todo_items SET deleted_at = ?1, updated_at = ?1 WHERE deleted_at IS NULL",
+                params![now_ms],
+            )
+            .map_err(|e| format!("清空待办清单失败: {e}"))?;
+        Ok(())
+    }
+
+    fn row_to_todo_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoItem> {
+        let cycle_str: String = row.get(2)?;
+        Ok(TodoItem {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            cycle_type: TodoCycleType::from_db(&cycle_str),
+            note: row.get(3)?,
+            sort_order: row.get(4)?,
+            completed_cycle_key: row.get(5)?,
+            completed_at: row.get(6)?,
+            created_at: row.get(7)?,
+            updated_at: row.get(8)?,
         })
     }
 

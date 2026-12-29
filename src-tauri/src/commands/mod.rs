@@ -5,19 +5,21 @@ use crate::core::calculator::{
 };
 use crate::core::reminder::{self, STATE_KEY_LAST_REMINDED_WORKDAY};
 use crate::core::state_machine::AppState;
+use crate::core::todo::{build_todo_overview, compute_daily_cycle, compute_weekly_cycle};
 use crate::io;
 use crate::models::{
     AppRuntimeInfo, AppSettings, AssetDataResponse, ImportPreview, ImportResult, LiveStatus,
     MonthOverview, PunchSession, RaidCategory, RaidDuty, RaidEntryMode, RaidOverview, RaidSession,
-    RaidStatus, SessionMutationResult, SessionSource, SessionStatus, UpdateCheckResult,
-    APP_VERSION, REPO_NAME, REPO_OWNER,
+    RaidStatus, SessionMutationResult, SessionSource, SessionStatus, TodoCycleType, TodoItem,
+    TodoOverview, UpdateCheckResult, UpdateProgressEvent, APP_VERSION, REPO_NAME, REPO_OWNER,
 };
 use crate::tray;
 use chrono::Utc;
 use serde::Deserialize;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_autostart::ManagerExt;
 use uuid::Uuid;
 
@@ -410,10 +412,19 @@ pub fn open_local_directory(app: AppHandle, path: String) -> Result<(), String> 
 }
 
 #[derive(Deserialize)]
+struct GithubReleaseAssetDto {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+}
+
+#[derive(Deserialize)]
 struct GithubReleaseDto {
     tag_name: String,
     html_url: String,
     body: Option<String>,
+    #[serde(default)]
+    assets: Vec<GithubReleaseAssetDto>,
 }
 
 fn parse_semver(ver: &str) -> (u32, u32, u32) {
@@ -432,12 +443,40 @@ fn parse_semver(ver: &str) -> (u32, u32, u32) {
     )
 }
 
+fn pick_windows_installer(assets: &[GithubReleaseAssetDto]) -> Option<&GithubReleaseAssetDto> {
+    assets
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+        })
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".msi"))
+        })
+}
+
+fn apply_github_proxy(raw_url: &str, proxy_prefix: &str) -> String {
+    let prefix = proxy_prefix.trim();
+    if prefix.is_empty() {
+        return raw_url.to_string();
+    }
+    if prefix.ends_with('/') {
+        format!("{prefix}{raw_url}")
+    } else {
+        format!("{prefix}/{raw_url}")
+    }
+}
+
 #[tauri::command]
 pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
     let api_url = format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest");
     let client = reqwest::Client::builder()
         .user_agent(format!("FFXIVPunch/{APP_VERSION}"))
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|e| format!("初始化网络客户端失败: {e}"))?;
 
@@ -454,6 +493,9 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
             has_update: false,
             release_url: format!("https://github.com/{REPO_OWNER}/{REPO_NAME}/releases"),
             release_notes: "当前仓库尚未发布正式 Release 版本。".to_string(),
+            download_url: None,
+            asset_name: None,
+            asset_size: None,
         });
     }
 
@@ -467,6 +509,7 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
         .map_err(|e| format!("解析更新信息失败: {e}"))?;
     let latest_clean = dto.tag_name.trim_start_matches('v').to_string();
     let has_update = parse_semver(&latest_clean) > parse_semver(APP_VERSION);
+    let installer = pick_windows_installer(&dto.assets);
 
     Ok(UpdateCheckResult {
         current_version: APP_VERSION.to_string(),
@@ -474,7 +517,155 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
         has_update,
         release_url: dto.html_url,
         release_notes: dto.body.unwrap_or_default(),
+        download_url: installer.map(|a| a.browser_download_url.clone()),
+        asset_name: installer.map(|a| a.name.clone()),
+        asset_size: installer.map(|a| a.size),
     })
+}
+
+/// 应用内带实时进度条流式下载 Windows 安装包，下载完成后优雅闭合当前打卡会话、拉起安装器并退出旧进程
+#[tauri::command]
+pub async fn download_and_install_update(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    download_url: String,
+    asset_name: String,
+) -> Result<(), String> {
+    let trimmed_url = download_url.trim();
+    if !trimmed_url.starts_with("https://github.com/")
+        && !trimmed_url.starts_with("https://objects.githubusercontent.com/")
+    {
+        return Err("仅允许从 GitHub 官方发布地址下载更新包".to_string());
+    }
+
+    let safe_name = Path::new(asset_name.trim())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| {
+            let lower = n.to_ascii_lowercase();
+            lower.ends_with(".exe") || lower.ends_with(".msi")
+        })
+        .ok_or_else(|| "无效的安装包文件名".to_string())?
+        .to_string();
+
+    let proxy = state.current_settings().general.github_proxy_url;
+    let final_url = apply_github_proxy(trimmed_url, &proxy);
+
+    let client = reqwest::Client::builder()
+        .user_agent(format!("FFXIVPunch/{APP_VERSION}"))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("初始化下载客户端失败: {e}"))?;
+
+    let mut resp = client
+        .get(&final_url)
+        .send()
+        .await
+        .map_err(|e| format!("下载更新包失败（如国内直连较慢可在下方配置加速前缀）: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("下载更新包返回异常状态: {}", resp.status()));
+    }
+
+    let total = resp.content_length();
+    let update_dir = std::env::temp_dir().join("FFXIVPunch-Updates");
+    std::fs::create_dir_all(&update_dir).map_err(|e| format!("创建临时更新目录失败: {e}"))?;
+    let target_file = update_dir.join(&safe_name);
+    let mut file =
+        std::fs::File::create(&target_file).map_err(|e| format!("创建更新安装包文件失败: {e}"))?;
+
+    let mut downloaded: u64 = 0;
+    let mut last_emit = std::time::Instant::now();
+
+    let _ = app.emit(
+        "punch://update-progress",
+        UpdateProgressEvent {
+            downloaded: 0,
+            total,
+            percent: Some(0),
+            status: "downloading".to_string(),
+        },
+    );
+
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("读取更新包数据流中断: {e}"))?
+    {
+        file.write_all(&chunk)
+            .map_err(|e| format!("写入安装包文件失败: {e}"))?;
+        downloaded += chunk.len() as u64;
+
+        if last_emit.elapsed() >= std::time::Duration::from_millis(120) {
+            let percent = total
+                .and_then(|t| downloaded.saturating_mul(100).checked_div(t))
+                .map(|p| p.min(100) as u8);
+            let _ = app.emit(
+                "punch://update-progress",
+                UpdateProgressEvent {
+                    downloaded,
+                    total,
+                    percent,
+                    status: "downloading".to_string(),
+                },
+            );
+            last_emit = std::time::Instant::now();
+        }
+    }
+
+    file.flush()
+        .map_err(|e| format!("刷新安装包文件失败: {e}"))?;
+    drop(file);
+
+    if downloaded == 0 {
+        return Err("下载的安装包为空，请稍后重试".to_string());
+    }
+    if let Some(expected) = total {
+        if downloaded < expected {
+            return Err("更新包下载不完整，请重试".to_string());
+        }
+    }
+
+    let _ = app.emit(
+        "punch://update-progress",
+        UpdateProgressEvent {
+            downloaded,
+            total: Some(downloaded),
+            percent: Some(100),
+            status: "installing".to_string(),
+        },
+    );
+
+    // 升级前先优雅闭合当前在线打卡会话，防止丢失统计
+    state.force_close_active_session(Some(&app), "app_update");
+    config::append_log(
+        &state.current_data_dir(),
+        "INFO",
+        &format!("已下载新版安装包 ({safe_name})，准备拉起安装程序并退出旧版"),
+    );
+
+    // 启动安装程序
+    let is_msi = safe_name.to_ascii_lowercase().ends_with(".msi");
+    if is_msi {
+        std::process::Command::new("msiexec")
+            .arg("/i")
+            .arg(&target_file)
+            .spawn()
+            .map_err(|e| format!("启动 MSI 安装程序失败: {e}"))?;
+    } else {
+        std::process::Command::new(&target_file)
+            .spawn()
+            .map_err(|e| format!("启动安装包失败: {e}"))?;
+    }
+
+    // 延迟退出旧进程以释放文件句柄，确保安装包顺畅覆盖
+    let app_for_exit = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        app_for_exit.exit(0);
+    });
+
+    Ok(())
 }
 
 // ==================== 开荒记录（固定队）IPC 命令 ====================
@@ -688,4 +879,151 @@ pub fn delete_raid_session(state: State<'_, Arc<AppState>>, id: String) -> Resul
         .lock()
         .map_err(|_| "获取数据库锁失败".to_string())?;
     db.soft_delete_raid_session(&id, now_ms)
+}
+
+// ==================== 日常/周常待办清单 IPC 命令 ====================
+
+#[tauri::command]
+pub fn get_todo_overview(state: State<'_, Arc<AppState>>) -> Result<TodoOverview, String> {
+    let settings = state.current_settings();
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    let _ = db.ensure_default_todos_seeded(now_ms);
+    let items = db.list_all_todo_items()?;
+    Ok(build_todo_overview(
+        items,
+        &settings.data.daily_reset_time,
+        settings.data.weekly_reset_weekday,
+        &settings.data.weekly_reset_time,
+        now_ms,
+    ))
+}
+
+#[tauri::command]
+pub fn create_todo_item(
+    state: State<'_, Arc<AppState>>,
+    title: String,
+    cycle_type: TodoCycleType,
+    note: String,
+) -> Result<TodoItem, String> {
+    let trimmed: String = title.trim().chars().take(60).collect();
+    if trimmed.is_empty() {
+        return Err("待办标题不能为空".to_string());
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    let sort_order = db.next_todo_sort_order(cycle_type)?;
+    let item = TodoItem {
+        id: Uuid::now_v7().to_string(),
+        title: trimmed,
+        cycle_type,
+        note: note.trim().chars().take(120).collect(),
+        sort_order,
+        completed_cycle_key: None,
+        completed_at: None,
+        created_at: now_ms,
+        updated_at: now_ms,
+    };
+    db.insert_todo_item(&item)?;
+    Ok(item)
+}
+
+#[tauri::command]
+pub fn update_todo_item(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    title: String,
+    cycle_type: TodoCycleType,
+    note: String,
+) -> Result<TodoItem, String> {
+    let trimmed: String = title.trim().chars().take(60).collect();
+    if trimmed.is_empty() {
+        return Err("待办标题不能为空".to_string());
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    db.update_todo_item(
+        &id,
+        &trimmed,
+        cycle_type,
+        &note.trim().chars().take(120).collect::<String>(),
+        now_ms,
+    )
+}
+
+#[tauri::command]
+pub fn toggle_todo_item(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    cycle_type: TodoCycleType,
+    completed: bool,
+) -> Result<(), String> {
+    let settings = state.current_settings();
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+
+    if completed {
+        let cycle_key = match cycle_type {
+            TodoCycleType::Daily => compute_daily_cycle(now_ms, &settings.data.daily_reset_time).0,
+            TodoCycleType::Weekly => {
+                compute_weekly_cycle(
+                    now_ms,
+                    settings.data.weekly_reset_weekday,
+                    &settings.data.weekly_reset_time,
+                )
+                .0
+            }
+        };
+        db.set_todo_completion(&id, Some(&cycle_key), Some(now_ms), now_ms)
+    } else {
+        db.set_todo_completion(&id, None, None, now_ms)
+    }
+}
+
+#[tauri::command]
+pub fn delete_todo_item(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    db.soft_delete_todo_item(&id, now_ms)
+}
+
+#[tauri::command]
+pub fn reset_todo_cycle(
+    state: State<'_, Arc<AppState>>,
+    cycle_type: TodoCycleType,
+) -> Result<(), String> {
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    db.reset_todo_cycle(cycle_type, now_ms)
+}
+
+#[tauri::command]
+pub fn reorder_todo_items(
+    state: State<'_, Arc<AppState>>,
+    ordered_ids: Vec<String>,
+) -> Result<(), String> {
+    let now_ms = Utc::now().timestamp_millis();
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "获取数据库锁失败".to_string())?;
+    db.reorder_todo_items(&ordered_ids, now_ms)
 }

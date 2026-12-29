@@ -48,6 +48,7 @@ impl AppState {
             }
             _ => {}
         }
+        let _ = db.ensure_default_todos_seeded(now_ms);
 
         Ok(Arc::new(Self {
             data_dir: RwLock::new(data_dir),
@@ -127,36 +128,42 @@ impl AppState {
 
         if let Ok(mut active_guard) = self.active_session.lock() {
             match (&mut *active_guard, detected) {
-                // Idle -> Active
+                // Idle -> Active（支持短间隔掉线自动合并续接）
                 (None, Some(proc_name)) => {
-                    let id = Uuid::now_v7().to_string();
-                    let session = PunchSession {
-                        id: id.clone(),
-                        start_time: now_ms,
-                        end_time: None,
-                        last_seen_at: now_ms,
-                        source: SessionSource::Auto,
-                        status: SessionStatus::Running,
-                        process_name: Some(proc_name.clone()),
-                        note: String::new(),
-                        created_at: now_ms,
-                        updated_at: now_ms,
-                    };
-
                     if let Ok(db) = self.db.lock() {
-                        if db.insert_session(&session).is_ok() {
-                            *active_guard = Some(ActiveSessionRuntime {
-                                session_id: id,
-                                process_name: proc_name.clone(),
-                                start_time: now_ms,
-                                last_heartbeat_ms: now_ms,
-                            });
-                            status_changed = true;
-                            append_log(
-                                &self.current_data_dir(),
-                                "INFO",
-                                &format!("检测到游戏启动 ({proc_name})，开始打卡记录"),
-                            );
+                        match start_or_resume_auto_session(
+                            &db,
+                            &proc_name,
+                            now_ms,
+                            settings.general.merge_gap_sec,
+                        ) {
+                            Ok((rt, resumed_gap_sec)) => {
+                                *active_guard = Some(rt.clone());
+                                status_changed = true;
+                                if let Some(gap_sec) = resumed_gap_sec {
+                                    append_log(
+                                        &self.current_data_dir(),
+                                        "INFO",
+                                        &format!(
+                                            "检测到短间隔重连 ({proc_name}, 间隔 {gap_sec}s <= {}s)，自动续接上一条打卡记录 ({})",
+                                            settings.general.merge_gap_sec, rt.session_id
+                                        ),
+                                    );
+                                } else {
+                                    append_log(
+                                        &self.current_data_dir(),
+                                        "INFO",
+                                        &format!("检测到游戏启动 ({proc_name})，开始打卡记录"),
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                append_log(
+                                    &self.current_data_dir(),
+                                    "ERROR",
+                                    &format!("开启或续接打卡记录失败: {e}"),
+                                );
+                            }
                         }
                     }
                 }
@@ -275,4 +282,103 @@ pub fn spawn_monitor_loop(app: AppHandle, state: Arc<AppState>) {
             tokio::time::sleep(std::time::Duration::from_secs(interval_sec)).await;
         }
     });
+}
+
+/// 启动新自动会话，或在距离上一条自动会话结束不超过 `merge_gap_sec` 秒时自动续接上一条记录。
+/// 返回 `(ActiveSessionRuntime, Option<间隔秒数>)`，后者为 `Some` 表示命中短间隔自动合并。
+pub fn start_or_resume_auto_session(
+    db: &Database,
+    proc_name: &str,
+    now_ms: i64,
+    merge_gap_sec: u64,
+) -> Result<(ActiveSessionRuntime, Option<i64>), String> {
+    if merge_gap_sec > 0 {
+        if let Some(prev) = db.find_latest_completed_auto_session()? {
+            if let Some(prev_end) = prev.end_time {
+                let gap_ms = now_ms - prev_end;
+                let max_gap_ms = (merge_gap_sec as i64) * 1000;
+                if gap_ms >= 0 && gap_ms <= max_gap_ms {
+                    db.reopen_session(&prev.id, now_ms)?;
+                    return Ok((
+                        ActiveSessionRuntime {
+                            session_id: prev.id,
+                            process_name: proc_name.to_string(),
+                            start_time: prev.start_time,
+                            last_heartbeat_ms: now_ms,
+                        },
+                        Some(gap_ms / 1000),
+                    ));
+                }
+            }
+        }
+    }
+
+    let id = Uuid::now_v7().to_string();
+    let session = PunchSession {
+        id: id.clone(),
+        start_time: now_ms,
+        end_time: None,
+        last_seen_at: now_ms,
+        source: SessionSource::Auto,
+        status: SessionStatus::Running,
+        process_name: Some(proc_name.to_string()),
+        note: String::new(),
+        created_at: now_ms,
+        updated_at: now_ms,
+    };
+    db.insert_session(&session)?;
+    Ok((
+        ActiveSessionRuntime {
+            session_id: id,
+            process_name: proc_name.to_string(),
+            start_time: now_ms,
+            last_heartbeat_ms: now_ms,
+        },
+        None,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_short_gap_auto_merges_and_long_gap_creates_new_session() {
+        let db = Database::open_in_memory().unwrap();
+        let t0 = 1_700_000_000_000i64;
+
+        let (rt1, resumed1) = start_or_resume_auto_session(&db, "ffxiv_dx11.exe", t0, 180).unwrap();
+        assert!(resumed1.is_none());
+        let t_end1 = t0 + 600_000;
+        db.complete_session(&rt1.session_id, t_end1, SessionStatus::Completed)
+            .unwrap();
+
+        // 2 分钟（120 秒）后重连 -> 命中 180 秒合并阈值，续接原会话
+        let (rt2, resumed2) =
+            start_or_resume_auto_session(&db, "ffxiv_dx11.exe", t_end1 + 120_000, 180).unwrap();
+        assert_eq!(resumed2, Some(120));
+        assert_eq!(rt2.session_id, rt1.session_id);
+        assert_eq!(rt2.start_time, t0);
+        assert_eq!(db.list_all_sessions().unwrap().len(), 1);
+
+        // 5 分钟（300 秒）后重连 -> 超过 180 秒阈值，创建新会话
+        let t_end2 = t_end1 + 500_000;
+        db.complete_session(&rt2.session_id, t_end2, SessionStatus::Completed)
+            .unwrap();
+        let (rt3, resumed3) =
+            start_or_resume_auto_session(&db, "ffxiv_dx11.exe", t_end2 + 300_000, 180).unwrap();
+        assert!(resumed3.is_none());
+        assert_ne!(rt3.session_id, rt1.session_id);
+        assert_eq!(db.list_all_sessions().unwrap().len(), 2);
+
+        // merge_gap_sec = 0 关闭自动合并 -> 间隔 10 秒也新建会话
+        let t_end3 = t_end2 + 400_000;
+        db.complete_session(&rt3.session_id, t_end3, SessionStatus::Completed)
+            .unwrap();
+        let (rt4, resumed4) =
+            start_or_resume_auto_session(&db, "ffxiv_dx11.exe", t_end3 + 10_000, 0).unwrap();
+        assert!(resumed4.is_none());
+        assert_ne!(rt4.session_id, rt3.session_id);
+        assert_eq!(db.list_all_sessions().unwrap().len(), 3);
+    }
 }

@@ -169,6 +169,10 @@ pub enum ThemeMode {
     System,
 }
 
+fn default_merge_gap_sec() -> u64 {
+    180
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneralSettings {
@@ -178,10 +182,26 @@ pub struct GeneralSettings {
     pub monitored_processes: Vec<String>,
     pub poll_interval_sec: u64,
     pub min_session_duration_sec: u64,
+    #[serde(default = "default_merge_gap_sec")]
+    pub merge_gap_sec: u64,
+    #[serde(default)]
+    pub github_proxy_url: String,
 }
 
 fn default_show_raid_in_calendar() -> bool {
     true
+}
+
+fn default_daily_reset_time() -> String {
+    "23:00".to_string()
+}
+
+fn default_weekly_reset_weekday() -> u8 {
+    2
+}
+
+fn default_weekly_reset_time() -> String {
+    "16:00".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,6 +211,12 @@ pub struct DataSettings {
     pub monthly_avg_mode: MonthlyAvgMode,
     #[serde(default = "default_show_raid_in_calendar")]
     pub show_raid_in_calendar: bool,
+    #[serde(default = "default_daily_reset_time")]
+    pub daily_reset_time: String,
+    #[serde(default = "default_weekly_reset_weekday")]
+    pub weekly_reset_weekday: u8,
+    #[serde(default = "default_weekly_reset_time")]
+    pub weekly_reset_time: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,11 +257,16 @@ impl Default for AppSettings {
                 monitored_processes: vec!["ffxiv_dx11.exe".to_string(), "ffxiv.exe".to_string()],
                 poll_interval_sec: 3,
                 min_session_duration_sec: 10,
+                merge_gap_sec: 180,
+                github_proxy_url: String::new(),
             },
             data: DataSettings {
                 day_cutoff_time: "04:00".to_string(),
                 monthly_avg_mode: MonthlyAvgMode::ActiveDays,
                 show_raid_in_calendar: true,
+                daily_reset_time: "23:00".to_string(),
+                weekly_reset_weekday: 2,
+                weekly_reset_time: "16:00".to_string(),
             },
             reminder: ReminderSettings {
                 daily_limit_minutes: 0,
@@ -298,6 +329,81 @@ pub struct UpdateCheckResult {
     pub has_update: bool,
     pub release_url: String,
     pub release_notes: String,
+    pub download_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub asset_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub percent: Option<u8>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TodoCycleType {
+    Daily,
+    Weekly,
+}
+
+impl TodoCycleType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Daily => "DAILY",
+            Self::Weekly => "WEEKLY",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value.to_uppercase().as_str() {
+            "WEEKLY" => Self::Weekly,
+            _ => Self::Daily,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoItem {
+    pub id: String,
+    pub title: String,
+    pub cycle_type: TodoCycleType,
+    pub note: String,
+    pub sort_order: i32,
+    pub completed_cycle_key: Option<String>,
+    pub completed_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoItemView {
+    pub id: String,
+    pub title: String,
+    pub cycle_type: TodoCycleType,
+    pub note: String,
+    pub sort_order: i32,
+    pub is_completed: bool,
+    pub completed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoOverview {
+    pub daily_cycle_key: String,
+    pub next_daily_reset_at: i64,
+    pub daily_reset_time: String,
+    pub weekly_cycle_key: String,
+    pub next_weekly_reset_at: i64,
+    pub weekly_reset_weekday: u8,
+    pub weekly_reset_time: String,
+    pub daily_items: Vec<TodoItemView>,
+    pub weekly_items: Vec<TodoItemView>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

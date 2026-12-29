@@ -3,7 +3,7 @@ use crate::core::state_machine::AppState;
 use crate::db::Database;
 use crate::models::{
     ImportPreview, ImportResult, PunchSession, RaidCategory, RaidDuty, RaidEntryMode, RaidSession,
-    RaidStatus, SessionSource, SessionStatus,
+    RaidStatus, SessionSource, SessionStatus, TodoCycleType, TodoItem,
 };
 use base64::Engine;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
@@ -25,6 +25,20 @@ struct ExportPayload {
     raid_duties: Vec<ExportRaidDutyRow>,
     #[serde(default)]
     raid_sessions: Vec<ExportRaidSessionRow>,
+    #[serde(default)]
+    todo_items: Vec<ExportTodoItemRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportTodoItemRow {
+    id: String,
+    title: String,
+    cycle_type: String,
+    note: Option<String>,
+    sort_order: Option<i32>,
+    completed_cycle_key: Option<String>,
+    completed_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +128,7 @@ struct ParsedImportBundle {
     sessions: Vec<ParsedImportRow>,
     raid_duties: Vec<RaidDuty>,
     raid_sessions: Vec<RaidSession>,
+    todo_items: Vec<TodoItem>,
     errors: Vec<String>,
 }
 
@@ -134,12 +149,18 @@ fn parse_import_file(path: &Path) -> Result<ParsedImportBundle, String> {
         let mut rows = Vec::new();
         let mut raid_duties = Vec::new();
         let mut raid_sessions = Vec::new();
+        let mut todo_items = Vec::new();
 
-        let (raw_rows, raw_duties, raw_raid_sessions) =
+        let (raw_rows, raw_duties, raw_raid_sessions, raw_todos) =
             if let Ok(payload) = serde_json::from_str::<ExportPayload>(&content) {
-                (payload.sessions, payload.raid_duties, payload.raid_sessions)
+                (
+                    payload.sessions,
+                    payload.raid_duties,
+                    payload.raid_sessions,
+                    payload.todo_items,
+                )
             } else if let Ok(list) = serde_json::from_str::<Vec<ExportSessionRow>>(&content) {
-                (list, Vec::new(), Vec::new())
+                (list, Vec::new(), Vec::new(), Vec::new())
             } else {
                 return Err("JSON 文件格式不符合 FFXIVPunch 规范".to_string());
             };
@@ -221,11 +242,30 @@ fn parse_import_file(path: &Path) -> Result<ParsedImportBundle, String> {
             });
         }
 
+        for (idx, td) in raw_todos.into_iter().enumerate() {
+            let title = td.title.trim().to_string();
+            if td.id.trim().is_empty() || title.is_empty() {
+                continue;
+            }
+            todo_items.push(TodoItem {
+                id: td.id,
+                title,
+                cycle_type: TodoCycleType::from_db(&td.cycle_type),
+                note: td.note.unwrap_or_default(),
+                sort_order: td.sort_order.unwrap_or(idx as i32),
+                completed_cycle_key: td.completed_cycle_key,
+                completed_at: td.completed_at,
+                created_at: now_ms,
+                updated_at: now_ms,
+            });
+        }
+
         Ok(ParsedImportBundle {
             format: "json".to_string(),
             sessions: rows,
             raid_duties,
             raid_sessions,
+            todo_items,
             errors,
         })
     } else {
@@ -280,6 +320,7 @@ fn parse_import_file(path: &Path) -> Result<ParsedImportBundle, String> {
             sessions: rows,
             raid_duties: Vec::new(),
             raid_sessions: Vec::new(),
+            todo_items: Vec::new(),
             errors,
         })
     }
@@ -352,6 +393,9 @@ pub fn execute_import(
         if !bundle.raid_duties.is_empty() || !bundle.raid_sessions.is_empty() {
             db.clear_all_raid_data(now_ms)?;
         }
+        if !bundle.todo_items.is_empty() {
+            db.clear_all_todo_items(now_ms)?;
+        }
     }
 
     let existing = db.list_all_sessions()?;
@@ -419,6 +463,20 @@ pub fn execute_import(
         db.insert_raid_session(&rs)?;
         existing_raid_ids.insert(rs.id);
         imported_count += 1;
+    }
+
+    // 导入日常/周常待办项（向下兼容 v1/v2 空数组）
+    let mut existing_todo_ids: HashSet<String> = db
+        .list_all_todo_items()?
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    for td in bundle.todo_items {
+        if existing_todo_ids.contains(&td.id) {
+            continue;
+        }
+        db.insert_todo_item(&td)?;
+        existing_todo_ids.insert(td.id);
     }
 
     Ok(ImportResult {
@@ -519,14 +577,29 @@ pub fn export_data(db: &Database, format: &str, target_path: &Path) -> Result<us
             })
             .collect();
 
+        let todo_items: Vec<ExportTodoItemRow> = db
+            .list_all_todo_items()?
+            .into_iter()
+            .map(|t| ExportTodoItemRow {
+                id: t.id,
+                title: t.title,
+                cycle_type: t.cycle_type.as_str().to_string(),
+                note: Some(t.note),
+                sort_order: Some(t.sort_order),
+                completed_cycle_key: t.completed_cycle_key,
+                completed_at: t.completed_at,
+            })
+            .collect();
+
         let total_exported = count + raid_sessions.len();
         let payload = ExportPayload {
             app: "FFXIVPunch".to_string(),
-            format_version: 2,
+            format_version: 3,
             exported_at: Local::now().to_rfc3339(),
             sessions: rows,
             raid_duties,
             raid_sessions,
+            todo_items,
         };
         let json =
             serde_json::to_string_pretty(&payload).map_err(|e| format!("序列化 JSON 失败: {e}"))?;

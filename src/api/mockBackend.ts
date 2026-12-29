@@ -16,8 +16,11 @@ import type {
   RaidStatus,
   SessionMutationResult,
   SessionSource,
+  TodoCycleType,
+  TodoOverview,
   UpdateCheckResult,
 } from "@/types";
+import { computeDailyCycle, computeWeeklyCycle } from "@/utils/todo";
 import {
   computeMonthOverview,
   computeRaidOverview,
@@ -31,6 +34,17 @@ const STORAGE_SETTINGS_KEY = "ffxivpunch_mock_settings_v1";
 const STORAGE_ASSETS_KEY = "ffxivpunch_mock_assets_v1";
 const STORAGE_RAID_DUTIES_KEY = "ffxivpunch_mock_raid_duties_v1";
 const STORAGE_RAID_SESSIONS_KEY = "ffxivpunch_mock_raid_sessions_v1";
+const STORAGE_TODOS_KEY = "ffxivpunch_mock_todos_v1";
+
+interface MockTodoRow {
+  id: string;
+  title: string;
+  cycleType: TodoCycleType;
+  note: string;
+  sortOrder: number;
+  completedCycleKey: string | null;
+  completedAt: number | null;
+}
 
 export function createDefaultSettings(): AppSettings {
   return {
@@ -42,11 +56,16 @@ export function createDefaultSettings(): AppSettings {
       monitoredProcesses: ["ffxiv_dx11.exe", "ffxiv.exe"],
       pollIntervalSec: 3,
       minSessionDurationSec: 10,
+      mergeGapSec: 180,
+      githubProxyUrl: "",
     },
     data: {
       dayCutoffTime: "04:00",
       monthlyAvgMode: "active_days",
       showRaidInCalendar: true,
+      dailyResetTime: "23:00",
+      weeklyResetWeekday: 2,
+      weeklyResetTime: "16:00",
     },
     reminder: {
       dailyLimitMinutes: 0,
@@ -264,6 +283,121 @@ function saveRaidSessions(sessions: RaidSession[]): void {
   }
 }
 
+function seedDemoTodos(): MockTodoRow[] {
+  const settings = loadSettings();
+  const now = Date.now();
+  const dailyKey = computeDailyCycle(now, settings.data.dailyResetTime).cycleKey;
+  const weeklyKey = computeWeeklyCycle(
+    now,
+    settings.data.weeklyResetWeekday,
+    settings.data.weeklyResetTime
+  ).cycleKey;
+
+  return [
+    {
+      id: "todo-d-1",
+      title: "每日随机任务",
+      cycleType: "DAILY",
+      note: "练级 / 讨伐 / 团队 / 主随",
+      sortOrder: 0,
+      completedCycleKey: dailyKey,
+      completedAt: now - 3600_000,
+    },
+    {
+      id: "todo-d-2",
+      title: "友好部族日常",
+      cycleType: "DAILY",
+      note: "每日 12 次受理权",
+      sortOrder: 1,
+      completedCycleKey: null,
+      completedAt: null,
+    },
+    {
+      id: "todo-d-3",
+      title: "仙人微彩",
+      cycleType: "DAILY",
+      note: "金碟游乐场每日 3 次",
+      sortOrder: 2,
+      completedCycleKey: null,
+      completedAt: null,
+    },
+    {
+      id: "todo-w-1",
+      title: "神典石周上限 (450)",
+      cycleType: "WEEKLY",
+      note: "每周二 16:00 重置",
+      sortOrder: 0,
+      completedCycleKey: weeklyKey,
+      completedAt: now - 7200_000,
+    },
+    {
+      id: "todo-w-2",
+      title: "零式 / 大型任务清 CD",
+      cycleType: "WEEKLY",
+      note: "本周副本掉落进度",
+      sortOrder: 1,
+      completedCycleKey: weeklyKey,
+      completedAt: now - 5400_000,
+    },
+    {
+      id: "todo-w-3",
+      title: "天书奇谈",
+      cycleType: "WEEKLY",
+      note: "伊迪亚希尔 9 枚贴纸",
+      sortOrder: 2,
+      completedCycleKey: null,
+      completedAt: null,
+    },
+    {
+      id: "todo-w-4",
+      title: "老主顾交易",
+      cycleType: "WEEKLY",
+      note: "每周 12 次采集/制作交纳",
+      sortOrder: 3,
+      completedCycleKey: null,
+      completedAt: null,
+    },
+    {
+      id: "todo-w-5",
+      title: "时尚品鉴",
+      cycleType: "WEEKLY",
+      note: "周五 16:00 开启，保底 6 万金碟币",
+      sortOrder: 4,
+      completedCycleKey: null,
+      completedAt: null,
+    },
+    {
+      id: "todo-w-6",
+      title: "仙人彩开奖",
+      cycleType: "WEEKLY",
+      note: "周六 20:00 开奖领奖",
+      sortOrder: 5,
+      completedCycleKey: null,
+      completedAt: null,
+    },
+  ];
+}
+
+function loadTodos(): MockTodoRow[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_TODOS_KEY);
+    if (raw) return JSON.parse(raw) as MockTodoRow[];
+  } catch {
+    // ignore
+  }
+  const seeded = seedDemoTodos();
+  saveTodos(seeded);
+  return seeded;
+}
+
+function saveTodos(list: MockTodoRow[]): void {
+  try {
+    localStorage.setItem(STORAGE_TODOS_KEY, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
 function saveSettings(settings: AppSettings): void {
   try {
     localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
@@ -424,7 +558,7 @@ export const mockBackend = {
 
   async getRuntimeInfo(): Promise<AppRuntimeInfo> {
     return {
-      version: "0.2.1",
+      version: "0.3.0",
       dataDir: mockDataDir,
       appDir: "C:\\Program Files\\FFXIVPunch",
       repoUrl: "https://github.com/Saillll98/FFXIVPunch",
@@ -619,11 +753,14 @@ export const mockBackend = {
 
   async checkForUpdates(): Promise<UpdateCheckResult> {
     return {
-      currentVersion: "0.2.1",
-      latestVersion: "0.2.1",
+      currentVersion: "0.3.0",
+      latestVersion: "0.3.0",
       hasUpdate: false,
       releaseUrl: "https://github.com/Saillll98/FFXIVPunch/releases",
       releaseNotes: "当前已是最新版本（浏览器预览模式）。",
+      downloadUrl: null,
+      assetName: null,
+      assetSize: null,
     };
   },
 
@@ -767,5 +904,131 @@ export const mockBackend = {
 
   async deleteRaidSession(id: string): Promise<void> {
     saveRaidSessions(loadRaidSessions().filter((s) => s.id !== id));
+  },
+
+  async getTodoOverview(): Promise<TodoOverview> {
+    const settings = loadSettings();
+    const now = Date.now();
+    const daily = computeDailyCycle(now, settings.data.dailyResetTime);
+    const weekly = computeWeeklyCycle(
+      now,
+      settings.data.weeklyResetWeekday,
+      settings.data.weeklyResetTime
+    );
+    const rows = [...loadTodos()].sort((a, b) => a.sortOrder - b.sortOrder);
+
+    const mapView = (r: MockTodoRow) => {
+      const expected = r.cycleType === "DAILY" ? daily.cycleKey : weekly.cycleKey;
+      const isCompleted = r.completedCycleKey === expected;
+      return {
+        id: r.id,
+        title: r.title,
+        cycleType: r.cycleType,
+        note: r.note,
+        sortOrder: r.sortOrder,
+        isCompleted,
+        completedAt: isCompleted ? r.completedAt : null,
+      };
+    };
+
+    return {
+      dailyCycleKey: daily.cycleKey,
+      nextDailyResetAt: daily.nextResetAt,
+      dailyResetTime: settings.data.dailyResetTime,
+      weeklyCycleKey: weekly.cycleKey,
+      nextWeeklyResetAt: weekly.nextResetAt,
+      weeklyResetWeekday: settings.data.weeklyResetWeekday,
+      weeklyResetTime: settings.data.weeklyResetTime,
+      dailyItems: rows.filter((r) => r.cycleType === "DAILY").map(mapView),
+      weeklyItems: rows.filter((r) => r.cycleType === "WEEKLY").map(mapView),
+    };
+  },
+
+  async createTodoItem(title: string, cycleType: TodoCycleType, note: string): Promise<void> {
+    const trimmed = title.trim();
+    if (!trimmed) throw new Error("待办标题不能为空");
+    const list = loadTodos();
+    const same = list.filter((x) => x.cycleType === cycleType);
+    const nextOrder = same.length > 0 ? Math.max(...same.map((x) => x.sortOrder)) + 1 : 0;
+    list.push({
+      id: `todo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: trimmed.slice(0, 60),
+      cycleType,
+      note: note.trim().slice(0, 120),
+      sortOrder: nextOrder,
+      completedCycleKey: null,
+      completedAt: null,
+    });
+    saveTodos(list);
+  },
+
+  async updateTodoItem(
+    id: string,
+    title: string,
+    cycleType: TodoCycleType,
+    note: string
+  ): Promise<void> {
+    const trimmed = title.trim();
+    if (!trimmed) throw new Error("待办标题不能为空");
+    const list = loadTodos();
+    const target = list.find((x) => x.id === id);
+    if (!target) throw new Error("未找到待办项");
+    target.title = trimmed.slice(0, 60);
+    target.cycleType = cycleType;
+    target.note = note.trim().slice(0, 120);
+    saveTodos(list);
+  },
+
+  async toggleTodoItem(
+    id: string,
+    cycleType: TodoCycleType,
+    completed: boolean
+  ): Promise<void> {
+    const settings = loadSettings();
+    const now = Date.now();
+    const list = loadTodos();
+    const target = list.find((x) => x.id === id);
+    if (!target) return;
+    if (completed) {
+      const key =
+        cycleType === "DAILY"
+          ? computeDailyCycle(now, settings.data.dailyResetTime).cycleKey
+          : computeWeeklyCycle(
+              now,
+              settings.data.weeklyResetWeekday,
+              settings.data.weeklyResetTime
+            ).cycleKey;
+      target.completedCycleKey = key;
+      target.completedAt = now;
+    } else {
+      target.completedCycleKey = null;
+      target.completedAt = null;
+    }
+    saveTodos(list);
+  },
+
+  async deleteTodoItem(id: string): Promise<void> {
+    saveTodos(loadTodos().filter((x) => x.id !== id));
+  },
+
+  async resetTodoCycle(cycleType: TodoCycleType): Promise<void> {
+    const list = loadTodos();
+    for (const item of list) {
+      if (item.cycleType === cycleType) {
+        item.completedCycleKey = null;
+        item.completedAt = null;
+      }
+    }
+    saveTodos(list);
+  },
+
+  async reorderTodoItems(orderedIds: string[]): Promise<void> {
+    const list = loadTodos();
+    const orderMap = new Map(orderedIds.map((id, idx) => [id, idx]));
+    for (const item of list) {
+      const next = orderMap.get(item.id);
+      if (next !== undefined) item.sortOrder = next;
+    }
+    saveTodos(list);
   },
 };

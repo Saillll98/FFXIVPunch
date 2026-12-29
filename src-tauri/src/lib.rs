@@ -97,6 +97,7 @@ pub fn run() {
             commands::send_test_notification,
             commands::open_local_directory,
             commands::check_for_updates,
+            commands::download_and_install_update,
             commands::get_raid_overview,
             commands::create_raid_duty,
             commands::update_raid_duty,
@@ -104,6 +105,13 @@ pub fn run() {
             commands::create_raid_session,
             commands::update_raid_session,
             commands::delete_raid_session,
+            commands::get_todo_overview,
+            commands::create_todo_item,
+            commands::update_todo_item,
+            commands::toggle_todo_item,
+            commands::delete_todo_item,
+            commands::reset_todo_cycle,
+            commands::reorder_todo_items,
         ])
         .run(tauri::generate_context!())
         .expect("运行 FFXIVPunch Tauri 应用时出错");

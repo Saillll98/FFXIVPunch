@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   Sliders,
   Database,
@@ -24,7 +24,13 @@ import {
 } from "lucide-vue-next";
 import { useAppStore } from "@/stores/appStore";
 import { api } from "@/api";
-import type { ImportPreview, MonthlyAvgMode, ThemeMode, UpdateCheckResult } from "@/types";
+import type {
+  ImportPreview,
+  MonthlyAvgMode,
+  ThemeMode,
+  UpdateCheckResult,
+  UpdateProgressEvent,
+} from "@/types";
 import AvatarCropperModal from "@/components/AvatarCropperModal.vue";
 import ImportModal from "@/components/ImportModal.vue";
 
@@ -36,6 +42,10 @@ const activeSection = ref<SettingsSection>("general");
 // 本地编辑态（避免输入过程频繁写盘）
 const characterNameInput = ref(store.settings.personalization.characterName);
 const processesText = ref(store.settings.general.monitoredProcesses.join(", "));
+const mergeGapMinInput = ref<number>(
+  Math.round((store.settings.general.mergeGapSec ?? 180) / 60)
+);
+const githubProxyInput = ref(store.settings.general.githubProxyUrl ?? "");
 const reminderHoursInput = ref<number>(
   Number((store.settings.reminder.dailyLimitMinutes / 60).toFixed(2))
 );
@@ -45,6 +55,8 @@ watch(
   (s) => {
     characterNameInput.value = s.personalization.characterName;
     processesText.value = s.general.monitoredProcesses.join(", ");
+    mergeGapMinInput.value = Math.round((s.general.mergeGapSec ?? 180) / 60);
+    githubProxyInput.value = s.general.githubProxyUrl ?? "";
     reminderHoursInput.value = Number((s.reminder.dailyLimitMinutes / 60).toFixed(2));
   },
   { deep: true }
@@ -80,6 +92,20 @@ async function saveMonitoredProcesses() {
   }
   const next = cloneSettings();
   next.general.monitoredProcesses = list;
+  await store.saveSettings(next);
+}
+
+async function saveMergeGap() {
+  const minutes = Math.max(0, Math.min(30, Math.round(Number(mergeGapMinInput.value) || 0)));
+  mergeGapMinInput.value = minutes;
+  const next = cloneSettings();
+  next.general.mergeGapSec = minutes * 60;
+  await store.saveSettings(next);
+}
+
+async function saveGithubProxy() {
+  const next = cloneSettings();
+  next.general.githubProxyUrl = githubProxyInput.value.trim();
   await store.saveSettings(next);
 }
 
@@ -148,6 +174,7 @@ async function handleConfirmImport(mode: "merge" | "overwrite") {
       store.refreshMonth(),
       store.refreshLiveStatus(),
       store.refreshRaidOverview(),
+      store.refreshTodoOverview(),
     ]);
   } catch (err) {
     store.pushToast(`导入失败：${String(err)}`, "error");
@@ -267,9 +294,31 @@ async function updateBackgroundStyle(opacity: number, blurPx: number) {
 // 关于与检查更新
 const checkingUpdate = ref(false);
 const updateResult = ref<UpdateCheckResult | null>(null);
+const updatingInProgress = ref(false);
+const updateProgress = ref<UpdateProgressEvent | null>(null);
+let unlistenProgress: (() => void) | null = null;
+
+onMounted(async () => {
+  unlistenProgress = await api.listenUpdateProgress((payload) => {
+    updateProgress.value = payload;
+  });
+});
+
+onBeforeUnmount(() => {
+  if (unlistenProgress) {
+    unlistenProgress();
+    unlistenProgress = null;
+  }
+});
+
+function formatBytesMB(bytes: number | null | undefined): string {
+  if (!bytes || bytes <= 0) return "";
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 async function handleCheckUpdate() {
   checkingUpdate.value = true;
+  updateProgress.value = null;
   try {
     updateResult.value = await api.checkForUpdates();
     if (updateResult.value.hasUpdate) {
@@ -281,6 +330,22 @@ async function handleCheckUpdate() {
     store.pushToast(`检查更新失败：${String(err)}`, "error");
   } finally {
     checkingUpdate.value = false;
+  }
+}
+
+async function handleOneClickUpdate() {
+  const res = updateResult.value;
+  if (!res?.downloadUrl || !res.assetName) return;
+  updatingInProgress.value = true;
+  updateProgress.value = { downloaded: 0, total: res.assetSize, percent: 0, status: "downloading" };
+  try {
+    await api.downloadAndInstallUpdate(res.downloadUrl, res.assetName);
+    store.pushToast("安装包已下载完成，正在拉起安装向导...", "success");
+  } catch (err) {
+    store.pushToast(`自动更新失败：${String(err)}`, "error");
+    updateProgress.value = null;
+  } finally {
+    updatingInProgress.value = false;
   }
 }
 
@@ -452,6 +517,30 @@ const navItems: Array<{ key: SettingsSection; label: string; icon: typeof Slider
             </div>
           </div>
 
+          <div class="rounded-xl border border-slate-200/70 p-3.5 dark:border-slate-700/60">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div class="text-sm font-semibold">短间隔掉线自动合并会话</div>
+                <div class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  90002 掉线、换号大退或闪退后在此分钟数内重连，将自动续接上一条打卡记录（填 0 关闭，范围 0~30 分钟）
+                </div>
+              </div>
+              <div class="flex items-center gap-2">
+                <input
+                  v-model.number="mergeGapMinInput"
+                  type="number"
+                  min="0"
+                  max="30"
+                  class="input-base w-20 font-mono text-xs"
+                />
+                <span class="text-xs text-slate-500 dark:text-slate-400">分钟</span>
+                <button type="button" class="btn-primary py-1.5 text-xs" @click="saveMergeGap">
+                  保存
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div>
             <label class="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
               高级：监控的游戏进程名（英文逗号分隔）
@@ -591,7 +680,7 @@ const navItems: Array<{ key: SettingsSection; label: string; icon: typeof Slider
             <div class="mb-3">
               <div class="text-sm font-semibold">数据导入与导出</div>
               <div class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                JSON 全量备份同时包含打卡流水与固定队开荒记录（向下兼容旧版备份），另支持 CSV 报表导入导出
+                JSON 全量备份同时包含打卡流水、固定队开荒记录与日常/周常待办清单（向下兼容旧版备份），另支持 CSV 报表导入导出
               </div>
             </div>
             <div class="flex flex-wrap gap-2.5">
@@ -876,25 +965,101 @@ const navItems: Array<{ key: SettingsSection; label: string; icon: typeof Slider
           v-if="updateResult"
           class="rounded-xl border border-slate-200/80 bg-slate-50/80 p-4 text-xs dark:border-slate-700/70 dark:bg-slate-800/70"
         >
-          <div class="flex items-center justify-between">
-            <span class="font-semibold">
-              {{
-                updateResult.hasUpdate
-                  ? `发现新版本 v${updateResult.latestVersion}`
-                  : `当前 v${updateResult.currentVersion} 已是最新`
-              }}
-            </span>
-            <button
-              v-if="updateResult.hasUpdate"
-              type="button"
-              class="btn-primary py-1 text-xs"
-              @click="api.openExternalUrl(updateResult.releaseUrl)"
-            >
-              前往下载
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span class="font-semibold">
+                {{
+                  updateResult.hasUpdate
+                    ? `发现新版本 v${updateResult.latestVersion}`
+                    : `当前 v${updateResult.currentVersion} 已是最新`
+                }}
+              </span>
+              <span
+                v-if="updateResult.hasUpdate && updateResult.assetName"
+                class="ml-2 font-mono text-[11px] text-slate-500 dark:text-slate-400"
+              >
+                {{ updateResult.assetName }}
+                <template v-if="updateResult.assetSize">
+                  ({{ formatBytesMB(updateResult.assetSize) }})
+                </template>
+              </span>
+            </div>
+
+            <div v-if="updateResult.hasUpdate" class="flex items-center gap-2">
+              <button
+                v-if="updateResult.downloadUrl && updateResult.assetName"
+                type="button"
+                class="btn-primary py-1.5 text-xs"
+                :disabled="updatingInProgress"
+                @click="handleOneClickUpdate"
+              >
+                <Download class="h-3.5 w-3.5" />
+                <span>{{ updatingInProgress ? "正在下载更新..." : "一键下载并安装" }}</span>
+              </button>
+              <button
+                type="button"
+                class="btn-secondary py-1.5 text-xs"
+                @click="api.openExternalUrl(updateResult.releaseUrl)"
+              >
+                浏览器下载
+              </button>
+            </div>
+          </div>
+
+          <!-- 实时下载进度条 -->
+          <div v-if="updateProgress" class="mt-3 space-y-1.5">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="font-medium text-crystal-600 dark:text-crystal-400">
+                {{
+                  updateProgress.status === "installing"
+                    ? "下载完成，正在拉起安装向导并退出当前版本..."
+                    : "正在下载安装包..."
+                }}
+              </span>
+              <span class="font-mono text-slate-500 dark:text-slate-400">
+                {{ formatBytesMB(updateProgress.downloaded) }}
+                <template v-if="updateProgress.total">
+                  / {{ formatBytesMB(updateProgress.total) }}
+                </template>
+                <template v-if="updateProgress.percent !== null">
+                  ({{ updateProgress.percent }}%)
+                </template>
+              </span>
+            </div>
+            <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+              <div
+                class="h-full rounded-full bg-gradient-to-r from-crystal-500 to-indigo-500 transition-all duration-150"
+                :style="{ width: `${updateProgress.percent ?? 100}%` }"
+              />
+            </div>
+          </div>
+
+          <p
+            v-if="updateResult.releaseNotes"
+            class="mt-2.5 whitespace-pre-line text-slate-600 dark:text-slate-300"
+          >
+            {{ updateResult.releaseNotes }}
+          </p>
+        </div>
+
+        <!-- 可选 GitHub 下载加速前缀 -->
+        <div class="rounded-xl border border-slate-200/70 p-3.5 text-xs dark:border-slate-700/60">
+          <label class="mb-1.5 block font-semibold text-slate-700 dark:text-slate-200">
+            一键更新下载加速前缀（可选，留空则直连 GitHub）
+          </label>
+          <div class="flex gap-2">
+            <input
+              v-model="githubProxyInput"
+              type="text"
+              placeholder="例如：https://gh-proxy.com/"
+              class="input-base flex-1 font-mono text-xs"
+            />
+            <button type="button" class="btn-secondary shrink-0 text-xs" @click="saveGithubProxy">
+              保存
             </button>
           </div>
-          <p v-if="updateResult.releaseNotes" class="mt-2 whitespace-pre-line text-slate-600 dark:text-slate-300">
-            {{ updateResult.releaseNotes }}
+          <p class="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            国内直连 GitHub Release 下载安装包较慢时，可填入公共或自建 GitHub 加速前缀
           </p>
         </div>
 

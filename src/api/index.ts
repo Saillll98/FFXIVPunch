@@ -17,7 +17,10 @@ import type {
   RaidSession,
   RaidStatus,
   SessionMutationResult,
+  TodoCycleType,
+  TodoOverview,
   UpdateCheckResult,
+  UpdateProgressEvent,
 } from "@/types";
 import { mockBackend } from "./mockBackend";
 
@@ -184,6 +187,19 @@ export const api = {
     return invoke<UpdateCheckResult>("check_for_updates");
   },
 
+  async downloadAndInstallUpdate(downloadUrl: string, assetName: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      window.open(downloadUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
+    return invoke<void>("download_and_install_update", { downloadUrl, assetName });
+  },
+
+  async listenUpdateProgress(cb: (payload: UpdateProgressEvent) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<UpdateProgressEvent>("punch://update-progress", (e) => cb(e.payload));
+  },
+
   async openExternalUrl(url: string): Promise<void> {
     if (!isTauriRuntime()) {
       window.open(url, "_blank", "noopener,noreferrer");
@@ -272,5 +288,51 @@ export const api = {
   async deleteRaidSession(id: string): Promise<void> {
     if (!isTauriRuntime()) return mockBackend.deleteRaidSession(id);
     return invoke<void>("delete_raid_session", { id });
+  },
+
+  // ==================== 日常/周常待办清单接口 ====================
+
+  async getTodoOverview(): Promise<TodoOverview> {
+    if (!isTauriRuntime()) return mockBackend.getTodoOverview();
+    return invoke<TodoOverview>("get_todo_overview");
+  },
+
+  async createTodoItem(title: string, cycleType: TodoCycleType, note: string): Promise<void> {
+    if (!isTauriRuntime()) return mockBackend.createTodoItem(title, cycleType, note);
+    await invoke("create_todo_item", { title, cycleType, note });
+  },
+
+  async updateTodoItem(
+    id: string,
+    title: string,
+    cycleType: TodoCycleType,
+    note: string
+  ): Promise<void> {
+    if (!isTauriRuntime()) return mockBackend.updateTodoItem(id, title, cycleType, note);
+    await invoke("update_todo_item", { id, title, cycleType, note });
+  },
+
+  async toggleTodoItem(
+    id: string,
+    cycleType: TodoCycleType,
+    completed: boolean
+  ): Promise<void> {
+    if (!isTauriRuntime()) return mockBackend.toggleTodoItem(id, cycleType, completed);
+    return invoke<void>("toggle_todo_item", { id, cycleType, completed });
+  },
+
+  async deleteTodoItem(id: string): Promise<void> {
+    if (!isTauriRuntime()) return mockBackend.deleteTodoItem(id);
+    return invoke<void>("delete_todo_item", { id });
+  },
+
+  async resetTodoCycle(cycleType: TodoCycleType): Promise<void> {
+    if (!isTauriRuntime()) return mockBackend.resetTodoCycle(cycleType);
+    return invoke<void>("reset_todo_cycle", { cycleType });
+  },
+
+  async reorderTodoItems(orderedIds: string[]): Promise<void> {
+    if (!isTauriRuntime()) return mockBackend.reorderTodoItems(orderedIds);
+    return invoke<void>("reorder_todo_items", { orderedIds });
   },
 };

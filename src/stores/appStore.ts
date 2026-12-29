@@ -10,6 +10,7 @@ import type {
   MonthOverview,
   RaidOverview,
   ThemeMode,
+  TodoOverview,
 } from "@/types";
 
 export interface ToastItem {
@@ -26,7 +27,7 @@ export const useAppStore = defineStore("app", () => {
 
   const settings = ref<AppSettings>(createDefaultSettings());
   const runtimeInfo = ref<AppRuntimeInfo>({
-    version: "0.2.1",
+    version: "0.3.0",
     dataDir: "",
     appDir: "",
     repoUrl: "https://github.com/Saillll98/FFXIVPunch",
@@ -42,6 +43,7 @@ export const useAppStore = defineStore("app", () => {
     sessions: [],
     availableMonths: [],
   });
+  const todoOverview = ref<TodoOverview | null>(null);
   const liveStatus = ref<LiveStatus>({
     isOnline: false,
     activeSessionId: null,
@@ -114,6 +116,14 @@ export const useAppStore = defineStore("app", () => {
     }
   }
 
+  async function refreshTodoOverview(): Promise<void> {
+    try {
+      todoOverview.value = await api.getTodoOverview();
+    } catch (err) {
+      pushToast(`加载待办清单失败：${String(err)}`, "error");
+    }
+  }
+
   async function initialize(): Promise<void> {
     const [loadedSettings, info, assets, live] = await Promise.all([
       api.getSettings(),
@@ -138,7 +148,7 @@ export const useAppStore = defineStore("app", () => {
     }
 
     applyTheme(settings.value.personalization.themeMode);
-    await Promise.all([refreshMonth(), refreshRaidOverview()]);
+    await Promise.all([refreshMonth(), refreshRaidOverview(), refreshTodoOverview()]);
 
     // 监听系统浅深色变化
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
@@ -202,7 +212,7 @@ export const useAppStore = defineStore("app", () => {
     const saved = await api.updateSettings(next);
     settings.value = saved;
     applyTheme(saved.personalization.themeMode);
-    await Promise.all([refreshMonth(), refreshLiveStatus()]);
+    await Promise.all([refreshMonth(), refreshLiveStatus(), refreshTodoOverview()]);
     if (!silent) {
       pushToast("设置已保存", "success");
     }
@@ -218,6 +228,7 @@ export const useAppStore = defineStore("app", () => {
     backgroundDataUrl,
     monthOverview,
     raidOverview,
+    todoOverview,
     liveStatus,
     nowTickMs,
     loadingMonth,
@@ -230,6 +241,7 @@ export const useAppStore = defineStore("app", () => {
     refreshMonth,
     refreshLiveStatus,
     refreshRaidOverview,
+    refreshTodoOverview,
     changeMonth,
     jumpToMonth,
     jumpToCurrentMonth,

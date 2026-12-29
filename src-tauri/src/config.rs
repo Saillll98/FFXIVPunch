@@ -122,9 +122,18 @@ pub fn normalize_settings(settings: &mut AppSettings) {
     settings.general.poll_interval_sec = settings.general.poll_interval_sec.clamp(1, 60);
     settings.general.min_session_duration_sec =
         settings.general.min_session_duration_sec.clamp(0, 600);
+    settings.general.merge_gap_sec = settings.general.merge_gap_sec.min(1800);
+    settings.general.github_proxy_url = settings.general.github_proxy_url.trim().to_string();
     if !is_valid_cutoff_time(&settings.data.day_cutoff_time) {
         settings.data.day_cutoff_time = "04:00".to_string();
     }
+    if !is_valid_cutoff_time(&settings.data.daily_reset_time) {
+        settings.data.daily_reset_time = "23:00".to_string();
+    }
+    if !is_valid_cutoff_time(&settings.data.weekly_reset_time) {
+        settings.data.weekly_reset_time = "16:00".to_string();
+    }
+    settings.data.weekly_reset_weekday = settings.data.weekly_reset_weekday.clamp(1, 7);
     settings.personalization.character_name = settings
         .personalization
         .character_name

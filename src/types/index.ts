@@ -2,10 +2,11 @@ export type SessionSource = "AUTO" | "MANUAL" | "IMPORT";
 export type SessionStatus = "RUNNING" | "COMPLETED" | "RECOVERED";
 export type MonthlyAvgMode = "active_days" | "all_ended_days";
 export type ThemeMode = "light" | "dark" | "system";
-export type MainTab = "records" | "workhours" | "calendar" | "raid" | "settings";
+export type MainTab = "records" | "workhours" | "calendar" | "raid" | "todo" | "settings";
 export type RaidCategory = "ULTIMATE" | "SAVAGE" | "OTHER";
 export type RaidStatus = "PROG" | "CLEARED";
 export type RaidEntryMode = "RANGE" | "DURATION";
+export type TodoCycleType = "DAILY" | "WEEKLY";
 
 export interface PunchSession {
   id: string;
@@ -96,12 +97,17 @@ export interface GeneralSettings {
   monitoredProcesses: string[];
   pollIntervalSec: number;
   minSessionDurationSec: number;
+  mergeGapSec: number;
+  githubProxyUrl: string;
 }
 
 export interface DataSettings {
   dayCutoffTime: string;
   monthlyAvgMode: MonthlyAvgMode;
   showRaidInCalendar: boolean;
+  dailyResetTime: string;
+  weeklyResetWeekday: number;
+  weeklyResetTime: string;
 }
 
 export interface ReminderSettings {
@@ -161,6 +167,38 @@ export interface UpdateCheckResult {
   hasUpdate: boolean;
   releaseUrl: string;
   releaseNotes: string;
+  downloadUrl: string | null;
+  assetName: string | null;
+  assetSize: number | null;
+}
+
+export interface UpdateProgressEvent {
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
+  status: "downloading" | "installing" | string;
+}
+
+export interface TodoItemView {
+  id: string;
+  title: string;
+  cycleType: TodoCycleType;
+  note: string;
+  sortOrder: number;
+  isCompleted: boolean;
+  completedAt: number | null;
+}
+
+export interface TodoOverview {
+  dailyCycleKey: string;
+  nextDailyResetAt: number;
+  dailyResetTime: string;
+  weeklyCycleKey: string;
+  nextWeeklyResetAt: number;
+  weeklyResetWeekday: number;
+  weeklyResetTime: string;
+  dailyItems: TodoItemView[];
+  weeklyItems: TodoItemView[];
 }
 
 export interface RaidDuty {
